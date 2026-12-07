@@ -11,9 +11,12 @@ export PATH="$JAVA_HOME/bin:$PATH"
 rm -rf build && mkdir -p build/classes build/dex
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -o build/base.apk -I "$JAR" --manifest AndroidManifest.xml build/res.zip
-javac -nowarn --release 8 -Xlint:-options -cp "$JAR" -d build/classes $(find src -name '*.java')
-# d8 through java, not d8.bat, and on the class files, not a jar: this d8 fails on jars made by a recent JDK.
-java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 22 --lib "$JAR" --output build/dex $(find build/classes -name '*.class')
+# libs/: androidx.webkit (its classes.jar, Java 8 bytecode), for the script the app puts into the player frames.
+LIBS=$(ls libs/*.jar | tr '\n' ';')
+javac -nowarn --release 8 -Xlint:-options -cp "$JAR;$LIBS" -d build/classes $(find src -name '*.java')
+# d8 through java, not d8.bat, and on our class files, not a jar: this d8 fails on jars made by a recent JDK
+# (the libs/ jars are Java 8 bytecode, which it takes).
+java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 22 --lib "$JAR" --output build/dex $(find build/classes -name "*.class") libs/*.jar
 (cd build/dex && "$BT/aapt" add ../base.apk classes.dex >/dev/null)
 "$BT/zipalign" -f 4 build/base.apk build/aligned.apk
 # The signing key stays beside the project: an update must be signed with the same key to install over the old app.

@@ -303,6 +303,25 @@ html.tv .card .ct { font-size: 17px; }
 html.tv .hero .hin { padding-bottom: 36px; }
 html.tv .ep .et { font-size: 18px; }
 html.tv .ptop { min-height: 64px; }
+/* The Fire TV app's remote controls over the player (tvControls): the picture gets the whole screen. */
+body.tvplay .ptop { display: none; }
+body.tvplay .sheet { top: 24px; z-index: 30; }
+body.tvplay .toast { z-index: 30; bottom: 40px; }
+.tvui { position: absolute; inset: 0; z-index: 20; pointer-events: none; }   /* above tv.js's focused element (z-index 5) */
+.tvbar { position: absolute; left: 0; right: 0; bottom: 0; padding: 90px 56px 30px; background: linear-gradient(to top, rgba(0,0,0,.92), rgba(0,0,0,.6) 55%, transparent); opacity: 0; transition: opacity .25s; }
+.tvui.show .tvbar { opacity: 1; }
+.tvbar b { display: block; font-size: 30px; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tvbar small { display: block; margin-top: 4px; font-size: 20px; color: #cfc9bf; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tvrow { display: flex; align-items: center; gap: 22px; margin-top: 18px; }
+.tvprog { flex: 1; height: 8px; border-radius: 4px; background: rgba(255,255,255,.28); overflow: hidden; }
+.tvprog i { display: block; height: 100%; width: 0; background: var(--accent); }
+.tvtime { font-size: 22px; color: #fff; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tvtime.onair { color: #ff5d4f; font-weight: 700; }
+.tvhint { margin-top: 12px; font-size: 16px; color: #9a958c; }
+.tvhint kbd { font: inherit; color: #e8e2d8; padding: 1px 8px; margin-right: 4px; border: 1px solid #55514a; border-radius: 6px; }
+.tvhint span { margin-right: 26px; }
+.tvflash { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 18px 36px; border-radius: 18px; background: rgba(0,0,0,.72); color: #fff; font-size: 40px; font-weight: 700; white-space: nowrap; }
+.tvflash small { display: block; font-size: 20px; font-weight: 500; color: #cfc9bf; margin-top: 6px; text-align: center; }
 </style>
 </head>
 <body>
@@ -444,6 +463,7 @@ addEventListener("scroll", () => document.body.classList.toggle("scrolled", scro
 function setTab(name) { $$("nav#tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === name)); }
 function page(cls = "") {
     stopPlayer();
+    tvStop();
     document.body.classList.remove("over", "flush", "watching");
     if (cls) document.body.classList.add(...cls.split(" "));
     view.innerHTML = "";
@@ -908,11 +928,144 @@ async function sportsWatch(tok, id, q) {
         $("#popChk", sheet).onchange = (ev) => { store.set("blockPopups", ev.target.checked); load(); };
     };
     load();
+    if (TV_APP) tvc = tvControls(root, {
+        live: true, menuName: "Feeds",
+        title: () => e.name + (e.score && e.score.state !== "pre" ? `   ${e.score.away.abbr} ${e.score.away.score} – ${e.score.home.score} ${e.score.home.abbr}  ${e.score.detail || ""}` : ""),
+        sub: () => `${e.league || e.sport} · ${e.feeds[feed].name}`,
+        iframe: () => $("iframe", frame),
+        back: () => $("#pBack").click(),
+        menu: () => $("#srvBtn").click(),
+    });
     // the score in the bar keeps up with the game
     sportsTimer = setInterval(async () => {
         if (document.hidden || tok !== navTok) return;
         try { r = await api("/api/sports"); const n = r.events.find((x) => x.id === id); if (n) { e = { ...n, feeds: e.feeds }; head(); } } catch {}
     }, 30000);
+}
+
+// ---------- remote controls for the players, in the West Fire TV app ----------
+// The app (WestTV/2 in its user agent) puts a script into the player frames: it keeps the sound on, takes
+// {westtvCmd: "toggle" | "play" | "pause" | "seek", t} messages, and reports {westtv: "status", t, d, paused, waiting}
+// each second. While a player is open, the page asks the app for the remote's keys (prompt "westtvkeys:1"); the app
+// then calls westTV.key(name, repeat) for every key but volume. prompt "westtvtap:" taps the middle of the player.
+const TV_APP = /WestTV\/2/.test(navigator.userAgent);
+let tvc = null;
+window.westTV = { key: (k, rep) => { if (tvc) tvc.key(String(k), +rep || 0); } };
+function tvSay(m) { try { prompt(m); } catch {} }
+function tvStop() { if (tvc) { tvc.destroy(); tvc = null; } }
+function hms(s) {
+    s = Math.max(0, Math.floor(s));
+    const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
+    return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0");
+}
+// o: {title(), sub(), live, iframe(), back(), menu(), onStatus(status)}
+function tvControls(root, o) {
+    const box = $("#player", root);
+    const ui = document.createElement("div");
+    ui.className = "tvui";
+    ui.innerHTML = `<div class="tvflash" hidden></div><div class="tvbar"><b></b><small></small><div class="tvrow"><div class="tvprog"><i></i></div><span class="tvtime"></span></div><div class="tvhint"></div></div>`;
+    box.append(ui);
+    document.body.classList.add("tvplay");
+    const flashEl = $(".tvflash", ui);
+    let status = null, pending = null, seekTimer = 0, hideTimer = 0, flashTimer = 0, lastRep = 0, keysOn = null, userPaused = false, gone = false;
+    const isLive = () => o.live || (status && !(status.d > 0));
+    const now = () => status ? status.t + (status.paused || status.waiting ? 0 : (Date.now() - status.at) / 1000) : 0;
+    const fresh = () => status && Date.now() - status.at < 4000;
+    const cmd = (c, t) => { const f = o.iframe(); try { f && f.contentWindow.postMessage({ westtvCmd: c, t }, "*"); } catch {} };
+    function flash(html, stay) {
+        flashEl.innerHTML = html; flashEl.hidden = false;
+        clearTimeout(flashTimer);
+        if (!stay) flashTimer = setTimeout(() => { flashEl.hidden = true; }, 900);
+    }
+    function draw() {
+        $(".tvbar b", ui).textContent = o.title();
+        const sub = o.sub(), subEl = $(".tvbar small", ui); subEl.textContent = sub; subEl.hidden = !sub;
+        const time = $(".tvtime", ui), bar = $(".tvprog i", ui);
+        time.classList.toggle("onair", !!isLive() && !!status);
+        if (!status) { time.textContent = ""; bar.style.width = "0"; }
+        else if (isLive()) { time.textContent = "● LIVE"; bar.style.width = "100%"; }
+        else { const t = pending ?? now(); time.textContent = `${hms(t)} / ${hms(status.d)}`; bar.style.width = Math.min(100, t / status.d * 100) + "%"; }
+        $(".tvhint", ui).innerHTML = `<span><kbd>OK</kbd>${status ? "Pause / play" : "Start the video"}</span>`
+            + (isLive() ? "" : `<span><kbd>◀ ▶</kbd>Skip 10s, hold for 30s</span>`)
+            + `<span><kbd>Menu</kbd>${o.menuName || "Servers"}</span><span><kbd>Back</kbd>Exit</span>`;
+    }
+    function show(stay) {
+        ui.classList.add("show"); draw();
+        clearTimeout(hideTimer);
+        if (!stay) hideTimer = setTimeout(() => { if (pending == null && !userPaused && fresh()) ui.classList.remove("show"); }, 4000);
+    }
+    function seekBy(d) {
+        if (!fresh()) return show();
+        if (isLive()) { flash("● LIVE"); return show(); }
+        pending = Math.max(0, Math.min(status.d - 2, (pending ?? now()) + d));
+        flash(`${d > 0 ? "+" : "−"}${Math.abs(d)}s<small>${hms(pending)}</small>`);
+        show(true);
+        clearTimeout(seekTimer);
+        seekTimer = setTimeout(() => {
+            cmd("seek", pending);
+            status = { ...status, t: pending, at: Date.now() };
+            pending = null; show();
+        }, 650);
+    }
+    function onMsg(ev) {
+        const f = o.iframe();
+        if (!f || ev.source !== f.contentWindow || !ev.data || ev.data.westtv !== "status") return;
+        const d = ev.data, first = !status;
+        status = { t: +d.t || 0, d: +d.d || 0, paused: !!d.paused, waiting: !!d.waiting, ended: !!d.ended, at: Date.now() };
+        if (first) { flashEl.hidden = true; show(); }
+        if (!status.paused && userPaused) { userPaused = false; flashEl.hidden = true; }
+        if (ui.classList.contains("show")) draw();
+        o.onStatus?.(status, cmd);
+    }
+    // A menu or the up-next card takes the keys back for the page's own focus navigation; Back closes it.
+    function busy() { return $(".sheet, .toast", root); }
+    function sync() {
+        const b = busy(), want = !b;
+        if (want !== keysOn) { keysOn = want; tvSay("westtvkeys:" + (want ? 1 : 0)); }
+        if (b && !b.contains(document.activeElement)) ($("button[aria-pressed=true], #nowBtn, button", b))?.focus();
+    }
+    function onBack(e) { const b = busy(); if (b) { e.preventDefault(); b.remove(); } }
+    const mo = new MutationObserver(sync);
+    mo.observe(root, { childList: true, subtree: true });
+    addEventListener("message", onMsg);
+    addEventListener("tv-back", onBack);
+    sync(); show();
+    // Players that wait for a click: say how to start them.
+    const hintTimer = setTimeout(() => { if (!status && !gone) { flash(`Press OK to start<small>the video</small>`, true); show(true); } }, 6000);
+    return {
+        key(k, rep) {
+            if (k === "ok" || k === "playpause") {
+                if (rep) return;
+                if (!fresh()) { flashEl.hidden = true; tvSay("westtvtap:"); show(); return; }   // nothing playing yet: click the player
+                if (status.paused) { cmd("play"); userPaused = false; status.paused = false; status.at = Date.now(); flash("▶"); show(); }
+                else { cmd("pause"); userPaused = true; status = { ...status, t: now(), paused: true, at: Date.now() }; flash("❚❚ Paused", true); show(true); }
+                return;
+            }
+            if (k === "play") { cmd("play"); userPaused = false; flashEl.hidden = true; return show(); }
+            if (k === "pause") { cmd("pause"); userPaused = true; return show(true); }
+            if (k === "left" || k === "right" || k === "ff" || k === "rw") {
+                const dir = k === "right" || k === "ff" ? 1 : -1;
+                if (rep) { if (Date.now() - lastRep < 220) return; lastRep = Date.now(); }
+                return seekBy(dir * (k === "ff" || k === "rw" || rep ? 30 : 10));
+            }
+            if (k === "up" || k === "down") return show();
+            if (k === "menu") return o.menu();
+            if (k === "back") {
+                if (pending != null) { clearTimeout(seekTimer); pending = null; flashEl.hidden = true; return show(); }
+                return o.back();
+            }
+        },
+        destroy() {
+            gone = true;
+            mo.disconnect();
+            removeEventListener("message", onMsg);
+            removeEventListener("tv-back", onBack);
+            [seekTimer, hideTimer, flashTimer, hintTimer].forEach(clearTimeout);
+            ui.remove();
+            document.body.classList.remove("tvplay");
+            tvSay("westtvkeys:0");
+        },
+    };
 }
 
 // ---------- player ----------
@@ -995,6 +1148,7 @@ async function watchView(tok, type, id, s, e, q) {
         iframe.src = buildUrl(prov, m, s, e, st.t > 30 ? st.t : 0);
         frame.append(iframe);
         st.events = false;
+        st.resumeAt = st.t > 30 ? st.t : 0;
     };
     st.onMsg = (ev) => {
         if (!iframe || ev.source !== iframe.contentWindow) return;
@@ -1043,11 +1197,32 @@ async function watchView(tok, type, id, s, e, q) {
         t.className = "toast";
         t.innerHTML = `<span>Up next: <b>${epCode(nextEp.s, nextEp.e)}</b> in <b id="cd">${n}</b></span><button class="btn small primary" id="nowBtn">Play now</button><button class="btn small" id="stayBtn">Stay</button>`;
         frame.append(t);
-        const timer = setInterval(() => { n--; const cd = $("#cd", t); if (cd) cd.textContent = n; if (n <= 0) { clearInterval(timer); goNext(); } }, 1000);
+        const timer = setInterval(() => { if (!t.isConnected) return clearInterval(timer); n--; const cd = $("#cd", t); if (cd) cd.textContent = n; if (n <= 0) { clearInterval(timer); goNext(); } }, 1000);
         $("#nowBtn", t).onclick = () => { clearInterval(timer); goNext(); };
         $("#stayBtn", t).onclick = () => { clearInterval(timer); t.remove(); };
+        $("#nowBtn", t).focus();
     }
     load();
+    if (TV_APP) tvc = tvControls(root, {
+        live: false,
+        title: () => m.name,
+        sub: () => ep ? `${epCode(s, e)} · ${ep.name || ""}` : [m.year, m.runtime].filter(Boolean).join(" · "),
+        iframe: () => iframe,
+        back: leave,
+        menu: () => $("#srvBtn").click(),
+        // The frame script reports every player's position, so progress is saved (and resumed) whichever server plays.
+        onStatus(v, cmd) {
+            if (!(v.d > 300)) return;                 // not the feature: an ad, a trailer, or still loading
+            if (st.resumeAt && v.t > 1) {             // players that ignore the start time: take it there
+                if (v.t < st.resumeAt - 30) cmd("seek", st.resumeAt);
+                st.resumeAt = 0;
+                return;
+            }
+            st.events = true; st.t = v.t; st.d = v.d;
+            if (v.ended || v.t / v.d > 0.985) { if (!st.ended) { st.ended = true; st.flush(); if (nextEp) upNext(); } return; }
+            if (Date.now() - st.lastSent > 15000) st.flush();
+        },
+    });
 }
 function leave() {
     const m = location.pathname.match(/^\/watch\/(movie|series)\/(tt\d+)(?:\/(\d+))?/);

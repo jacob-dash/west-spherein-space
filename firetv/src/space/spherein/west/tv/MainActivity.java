@@ -9,6 +9,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.JsPromptResult;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -21,19 +22,53 @@ import android.widget.FrameLayout;
 /**
  * West (west.spherein.space) for Fire TV / Android TV: the site in a full-screen WebView.
  *
- * The site's own tv.js does the work (focus ring, D-pad navigation, TV layout); this wrapper only
+ * The site's own tv.js does the work (focus ring, D-pad navigation, TV layout); this wrapper
  *  - gives it the whole screen, with no browser bars or pointer,
  *  - marks the browser as a TV ("SphereTV" in the user agent) and lets the page choose its width,
- *  - passes the remote's Back, Menu and media buttons to the page.
+ *  - passes the remote's Back, Menu and media buttons to the page,
+ *  - lets the page run the video players with the remote (below).
+ *
+ * The players: movies, shows and games play in other sites' players inside the page. A remote can't reach their
+ * buttons, and they start muted. So the app puts a small script (FRAME_JS) into every frame of the page as it
+ * loads: it unmutes the video, plays, pauses and seeks it on the page's command, and reports where it is. While
+ * a player is open, the page asks for the remote's keys (prompt "westtvkeys:1") and draws its own controls; the
+ * app then hands it every key but volume. "westtvtap:" asks for a tap in the middle of the player, which gets
+ * past a player's click-to-play layer. Only the site's own top page can send these.
  */
 public class MainActivity extends Activity {
-    private static final String HOME = "https://west.spherein.space/";
+    static final String HOME = "https://west.spherein.space/";
 
     WebView web;
     FrameLayout root;
     View fullscreenView;
     WebChromeClient.CustomViewCallback fullscreenCallback;
     private WebChromeClient chrome;
+    boolean keysToPage;                   // a player is open on the page: it handles the remote itself
+    boolean frameScript;                  // FRAME_JS is in place (the page shows the remote controls only then)
+
+    /**
+     * In every frame but the top one (the site): the largest video there answers {westtvCmd} messages from the
+     * frame above, which pass on down to frames below when this one has no video. Each second it reports
+     * {westtv:"status"} upward, through each frame in turn to the page. It keeps the sound on: players start
+     * muted to be allowed to autoplay, and the TV remote has its own volume.
+     */
+    static final String FRAME_JS =
+        "(function(){if(window.top===window||window.__westtv)return;window.__westtv=1;"
+        + "function pick(){var vs=document.getElementsByTagName('video'),b=null,ba=0;for(var i=0;i<vs.length;i++){var v=vs[i],r=v.getBoundingClientRect(),a=r.width*r.height;"
+        + "if(a>ba&&(v.readyState>0||v.currentSrc)){b=v;ba=a;}}return b;}"
+        + "function loud(v){try{if(v.muted)v.muted=false;if(v.volume<1)v.volume=1;}catch(e){}}"
+        + "function play(v){try{var p=v.play();if(p&&p.catch)p.catch(function(){});}catch(e){}}"
+        + "function kids(m){var f=document.getElementsByTagName('iframe');for(var i=0;i<f.length;i++){try{f[i].contentWindow.postMessage(m,'*');}catch(e){}}}"
+        + "function mine(w){var f=document.getElementsByTagName('iframe');for(var i=0;i<f.length;i++){if(f[i].contentWindow===w)return true;}return false;}"
+        + "addEventListener('message',function(e){var d=e.data;if(!d||typeof d!=='object')return;"
+        + "if(d.westtvCmd){if(e.source!==parent)return;var v=pick();if(!v){kids(d);return;}var c=d.westtvCmd;loud(v);"
+        + "if(c==='toggle'){if(v.paused)play(v);else v.pause();}else if(c==='play')play(v);else if(c==='pause')v.pause();"
+        + "else if(c==='seek'&&isFinite(v.duration)){v.currentTime=Math.max(0,Math.min(v.duration-1,+d.t||0));}send(v);}"
+        + "else if(d.westtv==='status'&&mine(e.source)){try{parent.postMessage(d,'*');}catch(x){}}},true);"
+        + "function send(v){try{parent.postMessage({westtv:'status',t:v.currentTime||0,d:isFinite(v.duration)?v.duration:0,"
+        + "paused:v.paused,waiting:v.readyState<3&&!v.paused,ended:v.ended},'*');}catch(e){}}"
+        + "setInterval(function(){var v=pick();if(!v)return;if(!v.paused)loud(v);send(v);},1000);"
+        + "})();";
 
     /** Play/pause, seek: straight to the video, wherever the focus is. */
     private static final String VIDEO =
@@ -77,7 +112,6 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(true);
         s.setSupportZoom(false);
         s.setTextZoom(100);
-        s.setUserAgentString(s.getUserAgentString() + " SphereTV/1.0");
         // https only, no local files: the app shows the site and its sign-in, nothing else.
         if (Build.VERSION.SDK_INT >= 21) s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setAllowFileAccess(false);
@@ -88,6 +122,17 @@ public class MainActivity extends Activity {
         // The movie and sports players are other sites inside the page, and some keep their state in cookies.
         if (Build.VERSION.SDK_INT >= 21) cookies.setAcceptThirdPartyCookies(web, true);
 
+        try {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, FRAME_JS, java.util.Collections.singleton("*"));
+                frameScript = true;
+            }
+        } catch (Throwable e) {      // an older WebView: the players work as before, without the remote controls
+            frameScript = false;
+        }
+        android.util.Log.i("WestTV", "player remote controls (frame script): " + frameScript);
+        // SphereTV: the site's tv.js turns on its TV layout. WestTV/2: the page can run its players with the remote.
+        s.setUserAgentString(s.getUserAgentString() + " SphereTV/1.0" + (frameScript ? " WestTV/2" : ""));
 
         web.setWebViewClient(new Client(this));
         chrome = new Chrome(this);
@@ -105,6 +150,7 @@ public class MainActivity extends Activity {
             + "<div style='font-size:40px;font-weight:bold'>Can't reach West</div>"
             + "<div style='margin-top:16px;color:#aaa'>" + why.replace("<", "&lt;") + "</div>"
             + "<div style='margin-top:36px;color:#aaa'>Press OK or Menu to try again.</div></body></html>";
+        keysToPage = false;
         web.loadDataWithBaseURL("about:offline", page, "text/html", "utf-8", null);
     }
 
@@ -119,15 +165,14 @@ public class MainActivity extends Activity {
             | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
     }
 
-    /** Play/Pause: a video the page can reach toggles; inside another site's player (the movie and sports embeds),
-     *  a tap in the middle of the picture does what a viewer's click would (start, pause, past the ad layer). */
-    private static final String PLAY_PAUSE =
+    /** A tap in the middle of the player frame: what a viewer's click would do (start, past the ad layer). */
+    private static final String PLAYER_CENTER =
         "(function(){" + "var f=null;try{f=document.querySelector('#player .frame iframe');}catch(e){}"
         + "if(!f)return 'none';var r=f.getBoundingClientRect();"
         + "return JSON.stringify({x:(r.left+r.width/2)/innerWidth,y:(r.top+r.height/2)/innerHeight});})()";
 
-    private void playPause() {
-        web.evaluateJavascript(PLAY_PAUSE, new TapResult(this));
+    void tapPlayer() {
+        web.evaluateJavascript(PLAYER_CENTER, new TapResult(this));
     }
 
     /** A tap at a point given as fractions of the WebView's size. */
@@ -152,6 +197,34 @@ public class MainActivity extends Activity {
         web.evaluateJavascript(VIDEO + "('" + act + "')", null);
     }
 
+    /** From the page (see Chrome.onJsPrompt). */
+    void command(String msg) {
+        if (msg.startsWith("westtvkeys:")) keysToPage = msg.endsWith("1");
+        else if (msg.startsWith("westtvtap:")) tapPlayer();
+    }
+
+    private static String keyName(int code) {
+        switch (code) {
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER: return "ok";
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_SPACE: return "playpause";
+            case KeyEvent.KEYCODE_MEDIA_PLAY: return "play";
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_STOP: return "pause";
+            case KeyEvent.KEYCODE_DPAD_LEFT: return "left";
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return "right";
+            case KeyEvent.KEYCODE_DPAD_UP: return "up";
+            case KeyEvent.KEYCODE_DPAD_DOWN: return "down";
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD: return "ff";
+            case KeyEvent.KEYCODE_MEDIA_REWIND: return "rw";
+            case KeyEvent.KEYCODE_BACK: return "back";
+            case KeyEvent.KEYCODE_MENU: return "menu";
+            default: return null;
+        }
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
@@ -165,13 +238,24 @@ public class MainActivity extends Activity {
             case KeyEvent.KEYCODE_VOLUME_DOWN:
             case KeyEvent.KEYCODE_VOLUME_MUTE:
                 return false;
+            default:
+                break;
+        }
+        if (keysToPage && fullscreenView == null && !isOffline()) {
+            String name = keyName(code);
+            if (name != null) {
+                if (down) web.evaluateJavascript("try{window.westTV&&westTV.key('" + name + "'," + event.getRepeatCount() + ")}catch(e){}", null);
+                return true;
+            }
+        }
+        switch (code) {
             case KeyEvent.KEYCODE_BACK:
                 if (first) back();
                 return true;
             case KeyEvent.KEYCODE_MENU:          // Menu: load the page again
                 if (first) { if (isOffline()) web.loadUrl(HOME); else web.reload(); }
                 return true;
-            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: if (first) playPause(); return true;
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: if (first) video("toggle"); return true;
             case KeyEvent.KEYCODE_MEDIA_PLAY:       if (first) video("play"); return true;
             case KeyEvent.KEYCODE_MEDIA_PAUSE:
             case KeyEvent.KEYCODE_MEDIA_STOP:       if (first) video("pause"); return true;
@@ -201,6 +285,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (keysToPage) web.evaluateJavascript("try{window.westTV&&westTV.key('pause',0)}catch(e){}", null);
         video("pause");
         CookieManager.getInstance().flush();
         web.onPause();
@@ -255,6 +340,11 @@ class Client extends WebViewClient {
     }
 
     @Override
+    public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+        app.keysToPage = false;      // a new page asks again once its player is up
+    }
+
+    @Override
     public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
         if (Build.VERSION.SDK_INT >= 23 && request.isForMainFrame()) app.offline(String.valueOf(error.getDescription()));
     }
@@ -268,6 +358,17 @@ class Client extends WebViewClient {
 class Chrome extends WebChromeClient {
     private final MainActivity app;
     Chrome(MainActivity app) { this.app = app; }
+
+    /** prompt("westtv...") is the page talking to the app. Only the site's own top page counts: url is the calling
+     *  frame's, so a player or ad frame inside the page can't use it. */
+    @Override
+    public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
+        if (message == null || !message.startsWith("westtv")) return false;
+        result.confirm("");
+        String top = view.getUrl();
+        if (url != null && url.startsWith(MainActivity.HOME) && top != null && top.startsWith(MainActivity.HOME)) app.command(message);
+        return true;
+    }
 
     @Override
     public void onShowCustomView(View view, CustomViewCallback callback) {   // the player's fullscreen button

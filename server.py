@@ -860,6 +860,7 @@ def asset(path):
     return found.get()
 
 
+TV_SEEN = set()
 _csp_memo = {}
 INLINE_SCRIPT = re.compile(rb"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.S | re.I)
 
@@ -1029,6 +1030,12 @@ class Handler(BaseHTTPRequestHandler):
         if APP_PATHS.match(path):
             return self.file(WEB / "index.html", "text/html; charset=utf-8", "private, no-cache")
         if path == "/api/me":
+            # The Fire TV app says in its user agent whether its player remote controls work there (WestTV/2):
+            # note each app build the first time it connects, so the log shows what a TV can do.
+            tv = re.search(r"SphereTV/\S+(?: WestTV/\S+)?", self.headers.get("User-Agent", ""))
+            if tv and tv.group(0) not in TV_SEEN:
+                TV_SEEN.add(tv.group(0))
+                log(f"[tv] app connected: {tv.group(0)}" + ("" if "WestTV/" in tv.group(0) else " (no player remote controls)"))
             return self.json(200, {"local": bool(user.get("local")), "guest": guest})
         if path == "/api/catalog":
             kind, which, genre = one("type"), one("list") or "popular", one("genre")

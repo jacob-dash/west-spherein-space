@@ -44,6 +44,19 @@ browser ─► embed players (VidLink, VidSrc, 2Embed, VidFast, …) in an ifram
 - **My list** (`/library?s=list|history`).
 - **TV mode**: the shared `web/tv.js` (a copy of AnimeViewer's master). A cross-origin player can't be
   driven by tv.js once it has focus; the TV browser's own Back still leaves it.
+- **Fire TV app** (`firetv/`, built with `sh firetv/build.sh`, served at `/tv.apk`): the site in a
+  full-screen WebView, with remote controls for the players. The embed players are other sites, start
+  muted and ignore a remote, so the app injects a script into every frame (androidx.webkit
+  `addDocumentStartJavaScript`, jar in `firetv/libs/`). That script unmutes the video, takes
+  `{westtvCmd}` messages (play, pause, seek) and reports `{westtv:"status"}` each second. The page
+  (`tvControls` in `index.html`) draws a bar with the title, progress and time, and takes the remote's
+  keys from the app (`prompt("westtvkeys:1")`, then `westTV.key()`). The keys: OK pauses and plays (or
+  clicks the player when nothing is playing yet), ◀ ▶ skip 10 s (30 s when held), ⏪ ⏩ skip 30 s,
+  Menu opens Servers/Feeds, and Back exits. Volume goes to the Fire TV. Progress and resume work for every
+  server this way, not just the ones that post events. The app adds `WestTV/2` to its user agent only
+  when injection works; server.log notes each app build as it connects (`[tv] app connected: …`).
+  Streams can't be played by Android's own player instead. VidLink serves DASH, and the sports
+  playlists refuse requests that don't come from the browser that loaded them (tested 2026-12-07).
 
 ## Players
 
