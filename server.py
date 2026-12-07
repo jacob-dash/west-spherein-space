@@ -458,6 +458,140 @@ def airing():
     return cache.get(("airing",), 3600, run)
 
 
+# --------------------------------------------------------------- sports ----
+# Live games and 24/7 channels from ppv.st's public list (api.ppv.st/api/streams): every event has
+# start and end times, a poster, and an embed player plus alternative feeds. Scores come from ESPN's
+# public scoreboard, matched to an event by its two team names and its start time.
+
+PPV = "https://api.ppv.st/api/streams"
+SPORT_ICONS = {"American Football": "🏈", "Basketball": "🏀", "Football": "⚽", "Ice Hockey": "🏒", "Baseball": "⚾",
+               "Wrestling": "🤼", "Combat Sports": "🥊", "Fighting": "🥊", "Tennis": "🎾", "Cricket": "🏏", "Rugby": "🏉",
+               "Australian Football": "🏉", "Motorsport": "🏎️", "Golf": "⛳", "24/7 Streams": "📺", "Miscellaneous": "🎟️"}
+ESPN = "https://site.api.espn.com/apis/site/v2/sports"
+ESPN_LEAGUES = {   # ppv.st tag -> ESPN scoreboard path (and extra query)
+    "NFL": "football/nfl", "College Football": "football/college-football?groups=80&limit=300",
+    "NBA": "basketball/nba", "WNBA": "basketball/wnba", "College Basketball": "basketball/mens-college-basketball?groups=50&limit=400",
+    "NHL": "hockey/nhl", "MLB": "baseball/mlb", "MLS": "soccer/usa.1",
+    "Premier League": "soccer/eng.1", "LaLiga": "soccer/esp.1", "Serie A": "soccer/ita.1", "Bundesliga": "soccer/ger.1",
+    "Ligue 1": "soccer/fra.1", "Eredivisie": "soccer/ned.1", "Champions League": "soccer/uefa.champions",
+    "Europa League": "soccer/uefa.europa", "Conference League": "soccer/uefa.europa.conf", "FA Cup": "soccer/eng.fa",
+    "Liga MX": "soccer/mex.1",
+}
+EASTERN = timezone(timedelta(hours=-5))
+
+
+def https_url(value):
+    value = str(value or "")
+    return value if value.startswith("https://") and not CONTROL.search(value) and len(value) < 600 else ""
+
+
+def ppv_events():
+    def run():
+        data = fetch_json(PPV, headers={"User-Agent": BROWSER_UA}, timeout=20)
+        now, out = time.time(), []
+        for cat in data.get("streams") or []:
+            cname = str(cat.get("category") or "Other")[:40]
+            for s in cat.get("streams") or []:
+                iframe = https_url(s.get("iframe"))
+                if not iframe or not isinstance(s.get("id"), int):
+                    continue
+                always = bool(s.get("always_live") or cat.get("always_live"))
+                starts, ends = s.get("starts_at") or 0, s.get("ends_at") or 0
+                if not always and ends and ends < now - 1800:
+                    continue
+                feeds = [{"name": str(s.get("source_tag") or "Main")[:60], "iframe": iframe}]
+                for sub in s.get("substreams") or []:
+                    if https_url(sub.get("iframe")) and sub.get("iframe") != iframe:
+                        feeds.append({"name": str(sub.get("source_tag") or sub.get("name") or "Alt")[:60], "iframe": sub["iframe"]})
+                out.append({"id": s["id"], "name": str(s.get("name") or "")[:160], "sport": cname, "icon": SPORT_ICONS.get(cname, "🏟️"),
+                            "league": str(s.get("tag") or "")[:40], "poster": https_url(s.get("poster")),
+                            "starts": starts if not always else 0, "ends": ends if not always else 0, "always": always,
+                            "live": always or (starts <= now <= (ends or starts + 4 * 3600)),
+                            "viewers": int(s["viewers"]) if str(s.get("viewers") or "").isdigit() else 0, "feeds": feeds[:8]})
+        if not out:
+            raise Upstream("ppv.st listed nothing")
+        return out
+    return cache.get(("ppv",), 60, run)
+
+
+def plain_name(text):
+    import unicodedata
+    text = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9 ]+", " ", re.sub(r"\b(fc|cf|sc|afc|ac|the|club|de|of)\b", " ", text)).split()
+
+
+def espn_board(path, day):
+    """One ESPN scoreboard (one league, one US Eastern day), shaped for matching."""
+    def run():
+        league, _, extra = path.partition("?")
+        url = f"{ESPN}/{league}/scoreboard?dates={day}" + (f"&{extra}" if extra else "")
+        data = fetch_json(url, timeout=15)
+        games = []
+        for ev in data.get("events") or []:
+            comp = (ev.get("competitions") or [{}])[0]
+            st = (comp.get("status") or ev.get("status") or {}).get("type") or {}
+            teams = []
+            for c in comp.get("competitors") or []:
+                t = c.get("team") or {}
+                names = [plain_name(t.get(k) or "") for k in ("displayName", "shortDisplayName")]
+                teams.append({"abbr": str(t.get("abbreviation") or "")[:6], "score": str(c.get("score") or ""), "home": c.get("homeAway") == "home",
+                              "logo": https_url(t.get("logo")), "names": [n for n in names if n]})
+            if len(teams) == 2:
+                games.append({"at": iso_ts(ev.get("date")) or 0, "state": st.get("state") or "", "detail": str(st.get("shortDetail") or "")[:40], "teams": teams})
+        return games
+    return cache.get(("espn", path, day), 25, run)
+
+
+def side_matches(side, team):
+    """'Hamburg SV' ~ 'Hamburg', 'Viking FK' ~ 'Viking', 'Miami Heat' ~ 'Miami Heat'; never by city alone."""
+    w = " " + " ".join(plain_name(side)) + " "
+    if len(w.strip()) < 3:
+        return False
+    for n in team["names"]:
+        n = " " + " ".join(n) + " "
+        if len(n.strip()) >= 3 and (n in w or w in n):
+            return True
+    return False
+
+
+def score_for(ev):
+    path = ESPN_LEAGUES.get(ev["league"])
+    if not path or ev["always"] or not ev["starts"]:
+        return None
+    sides = re.split(r"\s+(?:vs\.?|v\.?|at|@)\s+", ev["name"], maxsplit=1, flags=re.I)
+    if len(sides) != 2:
+        return None
+    day = datetime.fromtimestamp(ev["starts"], EASTERN).strftime("%Y%m%d")
+    try:
+        games = espn_board(path, day)
+    except Upstream:
+        return None
+    for g in games:
+        if abs(g["at"] - ev["starts"]) > 6 * 3600:
+            continue
+        a, b = g["teams"]
+        if (side_matches(sides[0], a) and side_matches(sides[1], b)) or (side_matches(sides[0], b) and side_matches(sides[1], a)):
+            away, home = (a, b) if b["home"] else (b, a)
+            return {"state": g["state"], "detail": g["detail"],
+                    "away": {"abbr": away["abbr"], "score": away["score"], "logo": away["logo"]},
+                    "home": {"abbr": home["abbr"], "score": home["score"], "logo": home["logo"]}}
+    return None
+
+
+def sports(with_scores=True):
+    events = ppv_events()
+    now = time.time()
+    out = [dict(e) for e in events]
+    if with_scores:
+        # scores for what is on now or starts within the hour (ESPN boards are cached for 25 s)
+        wanted = [e for e in out if not e["always"] and e["starts"] and e["starts"] - 3600 <= now <= (e["ends"] or e["starts"] + 5 * 3600)]
+        for e, sc in zip(wanted, pool.map(score_for, wanted)):
+            if sc:
+                e["score"] = sc
+    out.sort(key=lambda e: (not e["live"], e["always"], e["starts"] or 0, -e["viewers"]))
+    return out
+
+
 # ------------------------------------------------------------- players ----
 # Placeholders: {imdb} {tmdb} {s} {e} {t} (seconds to start at) {color} (accent, hex without #).
 # "events": the player posts its position to the page (VidLink / VidFast / Videasy style).
@@ -710,7 +844,7 @@ def message_page(title, text, link, label):
             f'<h1>{esc(title)}</h1><p>{esc(text)}</p><a class="btn" href="{esc(link)}">{esc(label)}</a></main></body></html>')
 
 
-APP_PATHS = re.compile(r"^/(?:search|browse|calendar|library|(?:movie|series)/tt\d{1,10}|watch/(?:movie/tt\d{1,10}|series/tt\d{1,10}/\d{1,3}/\d{1,4}))?/?$")
+APP_PATHS = re.compile(r"^/(?:search|browse|calendar|library|sports|sports/watch/\d{1,9}|(?:movie|series)/tt\d{1,10}|watch/(?:movie/tt\d{1,10}|series/tt\d{1,10}/\d{1,3}/\d{1,4}))?/?$")
 
 _assets, _assets_lock = {}, threading.Lock()
 
@@ -920,6 +1054,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(200, {**m, "state": None if guest else state_of(mid)})
         if path == "/api/airing":
             return self.json(200, {"items": airing()})
+        if path == "/api/sports":
+            return self.json(200, {"events": sports(one("scores") != "0"), "at": int(time.time())})
         if path == "/api/providers":
             return self.json(200, {"providers": providers()})
         if path == "/api/continue":

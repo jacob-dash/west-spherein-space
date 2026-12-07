@@ -276,6 +276,28 @@ body.watching main { padding: 0; }
 .toast span { font-size: 14px; color: var(--text-2); }
 .toast b { color: var(--text); }
 
+/* ---------- sports ---------- */
+.live { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 6px; background: #d64545; color: #fff; font-size: 11px; font-weight: 800; letter-spacing: .4px; }
+.live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #fff; animation: blink 1.4s infinite; }
+@keyframes blink { 50% { opacity: .25; } }
+.wide .live, .wide .lg { position: absolute; z-index: 2; top: 8px; }
+.wide .live { left: 8px; }
+.wide .lg { right: 8px; padding: 2px 8px; border-radius: 6px; background: rgba(20,19,17,.85); font-size: 11px; font-weight: 700; color: var(--text-2); }
+.sc { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; font-weight: 750; }
+.sc img { width: 18px; height: 18px; object-fit: contain; }
+.sc em { font-style: normal; color: var(--muted); font-weight: 600; }
+.wide .play small .sc { color: var(--text); }
+.srow { display: grid; grid-template-columns: 74px 1fr auto; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.srow .t { color: var(--text-2); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.srow b { display: block; font-size: 14.5px; font-weight: 650; }
+.srow small { display: block; color: var(--muted); font-size: 12.5px; }
+.srow .go { color: var(--muted); font-size: 12.5px; text-align: right; }
+.srow:hover b { color: var(--accent); }
+.chan { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 14px; }
+.chan .wide { width: auto; }
+.ptop .sc { margin-right: 6px; font-size: 14px; white-space: nowrap; }
+@media (max-width: 600px) { .ptop .sc img { display: none; } }
+
 /* ---------- TV ---------- */
 html.tv .card .ct { font-size: 17px; }
 html.tv .hero .hin { padding-bottom: 36px; }
@@ -292,6 +314,7 @@ html.tv .ptop { min-height: 64px; }
     <nav id="tabs">
         <a href="/" data-tab="home"><svg class="i" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>Home</a>
         <a href="/browse" data-tab="browse"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Browse</a>
+        <a href="/sports" data-tab="sports"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9M12 3c-2.5 2.6-3.8 5.6-3.8 9s1.3 6.4 3.8 9M3.5 9h17M3.5 15h17"/></svg>Sports</a>
         <a href="/calendar" data-tab="calendar"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Calendar</a>
         <a href="/library" data-tab="library"><svg class="i" viewBox="0 0 24 24"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>My list</a>
     </nav>
@@ -439,12 +462,15 @@ async function route() {
     const path = location.pathname.replace(/\/+$/, "") || "/";
     const q = new URLSearchParams(location.search);
     clearInterval(heroTimer);
+    clearInterval(sportsTimer);
     let m;
     try {
         if (path === "/") await home(tok);
         else if (path === "/browse") await browse(tok, q);
         else if (path === "/search") await searchView(tok, q.get("q") || "");
         else if (path === "/calendar") await calendarView(tok);
+        else if (path === "/sports") await sportsView(tok);
+        else if ((m = path.match(/^\/sports\/watch\/(\d+)$/))) await sportsWatch(tok, +m[1], q);
         else if (path === "/library") await libraryView(tok, q.get("s") || "list");
         else if ((m = path.match(/^\/(movie|series)\/(tt\d+)$/))) await titleView(tok, m[1], m[2], q);
         else if ((m = path.match(/^\/watch\/movie\/(tt\d+)$/))) await watchView(tok, "movie", m[1], 0, 0, q);
@@ -487,6 +513,7 @@ async function home(tok) {
     document.title = "West";
     s.innerHTML = `<div class="hero" id="hero"><div class="hin pad"><h1>&nbsp;</h1></div></div>`
         + (ME.guest ? "" : railHTML("cont", "Continue watching", skeletons(4, "w")))
+        + railHTML("lsports", "Live sports", skeletons(4, "w"), "/sports")
         + railHTML("airing", 'New on TV <small>aired today and yesterday</small>', skeletons(8, "p"))
         + railHTML("pm", "Popular movies", skeletons(8, "p"), "/browse?type=movie&list=popular")
         + railHTML("ps", "Popular series", skeletons(8, "p"), "/browse?type=series&list=popular")
@@ -496,6 +523,14 @@ async function home(tok) {
     restoreScroll();
     const live = () => tok === navTok;
     if (!ME.guest) api("/api/continue").then((r) => live() && fillRail($("#cont"), contHTML(r.items))).catch(() => live() && fillRail($("#cont"), ""));
+    api("/api/sports").then((r) => {
+        if (!live()) return;
+        const now = r.events.filter((e) => e.live && !e.always);
+        const soon = r.events.filter((e) => !e.live && !e.always && e.starts && e.starts - Date.now() / 1000 < 3 * 3600);
+        const sec = $("#lsports");
+        if (!now.length && soon.length) $("h2", sec).firstChild.textContent = "Sports starting soon";
+        fillRail(sec, [...now, ...soon].slice(0, 20).map(sportCard).join(""));
+    }).catch(() => live() && fillRail($("#lsports"), ""));
     api("/api/airing").then((r) => live() && fillRail($("#airing"), r.items.map((it) => cardHTML(it, { tag: `S${it.s} E${it.e}`, meta: it.net || it.ep })).join(""))).catch(() => live() && fillRail($("#airing"), ""));
     const rails = [["pm", "movie", "popular"], ["ps", "series", "popular"], ["nm", "movie", "new"], ["ts", "series", "top"], ["tm", "movie", "top"]];
     for (const [id, type, list] of rails) {
@@ -775,6 +810,110 @@ document.addEventListener("click", async (e) => {
     b.disabled = true;
     try { await api("/api/hide", { type: b.dataset.type, id: b.dataset.hide }); b.closest(".wide").remove(); } catch (err) { alert(err.message); b.disabled = false; }
 });
+
+// ---------- sports ----------
+let sportsTimer;
+function scoreHTML(sc, logos = true) {
+    if (!sc) return "";
+    const team = (t) => `${logos && t.logo ? `<img src="${esc(t.logo)}" alt="">` : ""}${esc(t.abbr)}`;
+    if (sc.state === "pre") return `<span class="sc">${team(sc.away)} <em>vs</em> ${team(sc.home)}</span>`;
+    return `<span class="sc">${team(sc.away)} ${esc(sc.away.score)} <em>–</em> ${esc(sc.home.score)} ${team(sc.home)} <em>${esc(sc.detail)}</em></span>`;
+}
+function whenText(e) {
+    if (e.always) return "24/7";
+    if (e.live) return e.starts ? `Started ${clock(e.starts)}` : "Live";
+    return `${dayLabel(e.starts)} · ${clock(e.starts)}`;
+}
+function sportCard(e) {
+    const sub = e.score && e.score.state !== "pre" ? scoreHTML(e.score, false) : esc(e.live ? `${e.league || e.sport}${e.viewers ? ` · ${e.viewers} watching` : ""}` : whenText(e));
+    return `<div class="wide"><a href="/sports/watch/${e.id}"><div class="shot">${e.poster ? `<img loading="lazy" src="${esc(e.poster)}" alt="">` : ""}`
+        + (e.live ? `<span class="live">LIVE</span>` : "") + `<span class="lg">${esc(e.icon)} ${esc(e.always ? (e.sport === "24/7 Streams" ? "TV" : e.sport === "Football" ? "Soccer" : e.sport) : e.league || e.sport)}</span>`
+        + `<div class="play"><i>${ICON.play}</i><div><b>${esc(e.name)}</b><small>${sub}</small></div></div></div></a></div>`;
+}
+async function sportsView(tok) {
+    setTab("sports");
+    const s = page();
+    document.title = "Sports · West";
+    s.innerHTML = `<div class="pad sec"><h2>Sports</h2><p class="note">Loading…</p></div>`;
+    let filter = store.get("sport", "");
+    const draw = (r) => {
+        if (tok !== navTok) return;
+        const evs = r.events;
+        const sportsList = [...new Map(evs.filter((e) => !e.always).map((e) => [e.sport, e.icon])).entries()];
+        if (filter && filter !== "24/7" && !sportsList.some(([n]) => n === filter)) filter = "";
+        const pick = (e) => !filter || (filter === "24/7" ? e.always : e.sport === filter && !e.always);
+        const live = evs.filter((e) => e.live && !e.always && pick(e));
+        const upcoming = evs.filter((e) => !e.live && !e.always && pick(e));
+        const chans = evs.filter((e) => e.always && (!filter || filter === "24/7" || e.sport === filter));
+        const days = new Map();
+        for (const e of upcoming) { const k = dayLabel(e.starts); if (!days.has(k)) days.set(k, []); days.get(k).push(e); }
+        const y = scrollY;
+        s.innerHTML = `<div class="pad sec"><h2>Sports <small>${live.length} live now</small></h2>`
+            + `<div class="chips" id="sf"><button data-f="" aria-pressed="${!filter}">All</button>${sportsList.map(([n, i]) => `<button data-f="${esc(n)}" aria-pressed="${filter === n}">${esc(i)} ${esc(n === "Football" ? "Soccer" : n)}</button>`).join("")}<button data-f="24/7" aria-pressed="${filter === "24/7"}">📺 24/7 channels</button></div></div>`
+            + (live.length ? `<div class="pad sec"><h2><span class="live">LIVE</span> On now</h2><div class="chan">${live.map(sportCard).join("")}</div></div>` : (filter === "24/7" ? "" : `<div class="pad sec"><p class="note">Nothing live right now${filter ? " in this sport" : ""}.</p></div>`))
+            + [...days].slice(0, 8).map(([label, list]) => `<div class="pad sec"><h2>${esc(label)}</h2>${list.map((e) => `<a class="srow" href="/sports/watch/${e.id}"><span class="t">${esc(clock(e.starts))}</span>`
+                + `<div><b>${esc(e.name)}</b><small>${esc(e.icon)} ${esc(e.league || e.sport)} · ${esc(e.feeds[0].name.replace(/^(HD|SD) \| /, ""))}</small></div><span class="go">${e.score ? scoreHTML(e.score) : ""}</span></a>`).join("")}</div>`).join("")
+            + (chans.length ? `<div class="pad sec"><h2>24/7 channels</h2><div class="chan">${chans.map(sportCard).join("")}</div></div>` : "");
+        $$("#sf button", s).forEach((b) => b.onclick = () => { filter = b.dataset.f; store.set("sport", filter); scrolls[location.pathname] = 0; draw(r); scrollTo(0, 0); });
+        scrollTo(0, y);
+    };
+    const r = await api("/api/sports");
+    draw(r);
+    restoreScroll();
+    sportsTimer = setInterval(() => { if (!document.hidden) api("/api/sports").then(draw).catch(() => {}); }, 30000);
+}
+async function sportsWatch(tok, id, q) {
+    setTab("");
+    const root = page("watching");
+    root.innerHTML = `<div id="player"><div class="ptop"><button class="iconbtn" id="pBack" aria-label="Back">${ICON.back}</button><div class="ptitle"><b>Loading…</b><small>&nbsp;</small></div><span id="pScore"></span><div class="pacts"></div></div><div class="frame"><div class="msg">Loading…</div></div></div>`;
+    $("#pBack").onclick = () => (history.state ? history.back() : go("/sports", true));
+    let r = await api("/api/sports");
+    if (tok !== navTok) return;
+    let e = r.events.find((x) => x.id === id);
+    if (!e) { $(".frame", root).innerHTML = `<div class="msg">This event is over or no longer listed.</div>`; return; }
+    document.title = `${e.name} · West`;
+    let feed = Math.min(+(q.get("f") || 0), e.feeds.length - 1);
+    const head = () => {
+        $(".ptitle", root).innerHTML = `<b>${esc(e.name)}</b><small>${esc(e.icon)} ${esc(e.league || e.sport)} · ${esc(e.feeds[feed].name)}${e.live ? "" : " · " + esc(whenText(e))}</small>`;
+        $("#pScore").innerHTML = scoreHTML(e.score);
+    };
+    const frame = $(".frame", root);
+    const load = () => {
+        head();
+        frame.innerHTML = "";
+        const f = document.createElement("iframe");
+        f.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture";
+        f.allowFullscreen = true;
+        f.referrerPolicy = "origin";
+        if (store.get("blockPopups", false)) f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock");
+        f.src = e.feeds[feed].iframe;
+        frame.append(f);
+    };
+    $(".pacts", root).innerHTML = `<button class="btn" id="srvBtn">${ICON.server}<span class="lbl">Feeds${e.feeds.length > 1 ? ` (${e.feeds.length})` : ""}</span></button>`;
+    $("#srvBtn").onclick = () => {
+        const open = $(".sheet", root);
+        if (open) return open.remove();
+        const sheet = document.createElement("div");
+        sheet.className = "sheet";
+        sheet.innerHTML = `<h4>Feeds</h4>` + e.feeds.map((x, k) => `<button class="prov" data-k="${k}" aria-pressed="${k === feed}">${esc(x.name)}</button>`).join("")
+            + `<label><input type="checkbox" id="popChk" ${store.get("blockPopups", false) ? "checked" : ""}> Block pop-ups and redirects</label>`
+            + `<p>If the stream stalls, reload it here or pick another feed. Games usually open about 30 minutes before the start.</p>`
+            + `<button class="prov" id="reload">↻ Reload stream</button>`;
+        $(".ptop", root).after(sheet);
+        sheet.addEventListener("click", (ev) => {
+            const b = ev.target.closest("button.prov"); if (!b) return;
+            if (b.id !== "reload") { feed = +b.dataset.k; history.replaceState(history.state, "", `/sports/watch/${id}${feed ? "?f=" + feed : ""}`); }
+            sheet.remove(); load();
+        });
+        $("#popChk", sheet).onchange = (ev) => { store.set("blockPopups", ev.target.checked); load(); };
+    };
+    load();
+    // the score in the bar keeps up with the game
+    sportsTimer = setInterval(async () => {
+        if (document.hidden || tok !== navTok) return;
+        try { r = await api("/api/sports"); const n = r.events.find((x) => x.id === id); if (n) { e = { ...n, feeds: e.feeds }; head(); } } catch {}
+    }, 30000);
+}
 
 // ---------- player ----------
 let providersCache = null, player = null;
