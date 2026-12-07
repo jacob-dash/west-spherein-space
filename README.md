@@ -10,6 +10,7 @@ one standard-library Python server, the shared warm look, behind the sphere-auth
 browser ─► (Cloudflare ─► cloudflared ─► sphere-auth :8700) ─► WestViewer 127.0.0.1:8870
                                                               ├ Cinemeta (Stremio's public metadata: catalogs, search, episodes)
                                                               ├ TVmaze public schedule (what aired today)
+                                                              ├ ppv.st stream list (live sports, 24/7 channels) + ESPN scoreboard (scores)
                                                               └ list.json / progress.json (your list and history, shared by every device)
 browser ─► embed players (VidLink, VidSrc, 2Embed, VidFast, …) in an iframe, by IMDb or TMDB id
 ```
@@ -31,6 +32,14 @@ browser ─► embed players (VidLink, VidSrc, 2Embed, VidFast, …) in an ifram
   this PC lately), Mark watched, Next episode. Players that report their position (VidLink, VidFast,
   Videasy: `postMessage` events) keep your place and count past 90% (or the end) as watched, and offer
   the next episode with a 10-second countdown. The last server you picked is remembered on that device.
+- **Sports** (`/sports`, `/sports/watch/<event id>?f=<feed>`): live games and 24/7 channels from
+  ppv.st's public list (`api.ppv.st/api/streams`, cached 60 s): what's on now, then upcoming games by day,
+  filtered by sport, refreshed every 30 s. Live scores come from ESPN's public scoreboard
+  (`site.api.espn.com`, cached 25 s), matched by the two team names and start time for NFL, NBA, NHL,
+  MLB, college football and basketball, MLS and the big European leagues. The player embeds ppv.st's
+  feed (with its alternative feeds in the Feeds menu), and the score in the top bar updates every 30 s.
+  Home shows a "Live sports" row when something is on. The ppv.st player opens an ad tab on the first
+  click or two before it plays. Tested 2026-12-07: NFL Network played at 1080p inside the page.
 - **Calendar**: episodes of the series on your list or in your history, two weeks back to six ahead.
 - **My list** (`/library?s=list|history`).
 - **TV mode**: the shared `web/tv.js` (a copy of AnimeViewer's master). A cross-origin player can't be
