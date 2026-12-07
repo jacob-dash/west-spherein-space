@@ -158,6 +158,13 @@ public class MainActivity extends Activity {
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
         boolean first = down && event.getRepeatCount() == 0;
         switch (code) {
+            // Volume never goes to the page: unhandled here, the window passes it to Fire TV's own volume
+            // control (the TV over HDMI-CEC, or the stick's output). A page that claimed it would leave
+            // the remote's volume buttons dead.
+            case KeyEvent.KEYCODE_VOLUME_UP:
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+            case KeyEvent.KEYCODE_VOLUME_MUTE:
+                return false;
             case KeyEvent.KEYCODE_BACK:
                 if (first) back();
                 return true;
