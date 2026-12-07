@@ -76,6 +76,7 @@ OPEN = {   # served without a session
     "/manifest.json": (WEB / "manifest.json", "application/manifest+json"),
     "/icon.svg": (WEB / "icon.svg", "image/svg+xml"),
     "/tv.js": (WEB / "tv.js", "text/javascript"),
+    "/tv.apk": (ROOT / "firetv" / "WestTV.apk", "application/vnd.android.package-archive"),   # the Fire TV app (no secrets in it)
 }
 HEADERS = {
     "X-Robots-Tag": "noindex, nofollow",
