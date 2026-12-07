@@ -1,0 +1,927 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#1b1a18">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="West">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.svg">
+<link rel="preconnect" href="https://images.metahub.space">
+<title>West</title>
+<style>
+/* The spherein.space look (AnimeViewer / Manga): charcoal, off-white and terracotta. */
+:root {
+    --bg: #1b1a18; --surface: #22211e; --surface-2: #2a2926; --surface-3: #33312d; --border: #3a3834; --border-strong: #4a4742;
+    --text: #ece8e1; --text-2: #b8b2a8; --muted: #8a847a; --accent: #d97757; --accent-soft: rgba(217, 119, 87, .16);
+    --ok: #7fbf8f; --bad: #e06c6c; --star: #e8b75a;
+    --font: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", sans-serif;
+    --gl: max(16px, env(safe-area-inset-left), min(3.6vw, 56px)); --gr: max(16px, env(safe-area-inset-right), min(3.6vw, 56px));
+    --top: env(safe-area-inset-top); --head: calc(54px + var(--top));
+    --nav: calc(58px + env(safe-area-inset-bottom));
+    --gap: 12px; --poster: 120px; --wide: 262px;
+}
+@media (min-width: 860px) {
+    :root { --head: 64px; --nav: 0px; --gap: 16px;
+        --poster: clamp(140px, calc((100vw - 2 * min(3.6vw, 56px) - 7 * 16px) / 8.4), 215px);
+        --wide: clamp(260px, calc((100vw - 2 * min(3.6vw, 56px) - 3 * 16px) / 4.25), 420px); }
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html { -webkit-text-size-adjust: 100%; background: var(--bg); }
+body { margin: 0; min-height: 100dvh; background: var(--bg); color: var(--text); font: 15px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: inherit; text-decoration: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+img { -webkit-user-drag: none; user-select: none; }
+img.broken { visibility: hidden; }
+
+/* ---------- top bar ---------- */
+header { position: fixed; top: 0; left: 0; right: 0; z-index: 20; height: var(--head); padding: var(--top) var(--gr) 0 var(--gl); display: flex; align-items: center; gap: 10px; background: var(--bg); border-bottom: 1px solid var(--border); transition: background-color .2s, border-color .2s; }
+body.over header { background: transparent; border-color: transparent; }
+body.over header::before { content: ""; position: absolute; inset: 0 0 -30px; z-index: -1; background: linear-gradient(rgba(10,10,9,.78), transparent); pointer-events: none; }
+body.over.scrolled header { background: var(--bg); border-color: var(--border); }
+body.over.scrolled header::before { display: none; }
+.iconbtn { flex: none; width: 40px; height: 40px; border: 0; border-radius: 50%; background: none; display: grid; place-items: center; padding: 0; color: var(--text); }
+.iconbtn:active { background: var(--surface-2); }
+.brand { display: flex; align-items: center; gap: 7px; flex: none; height: 38px; padding-right: 6px; font-weight: 800; font-size: 19px; letter-spacing: -.6px; color: var(--text); }
+.brand svg { width: 24px; height: 24px; transition: transform .2s; }
+.brand:hover svg { transform: scale(1.12); }
+#searchForm { position: relative; margin-left: auto; display: flex; align-items: center; flex: none; }
+#searchForm .glass { position: absolute; left: 12px; color: var(--muted); width: 18px; height: 18px; pointer-events: none; }
+#q { width: 0; height: 40px; padding: 0; border: 1px solid transparent; border-radius: 999px; background: var(--surface-2); outline: none; font-size: 16px; opacity: 0; -webkit-appearance: none; appearance: none; transition: border-color .15s; }
+#q:focus { border-color: var(--accent); }
+#q::placeholder { color: var(--muted); }
+#q::-webkit-search-cancel-button { display: none; }
+#qClear { position: absolute; right: 4px; width: 32px; height: 32px; }
+#searchBtn { display: grid; }
+body.searching .brand { display: none; }
+body.searching #searchForm { flex: 1; }
+body.searching #searchBtn { display: none; }
+body.searching #q { width: 100%; padding: 0 40px 0 40px; opacity: 1; }
+body:not(.searching) #searchForm .glass, body:not(.searching) #qClear { display: none; }
+#cancelSearch { display: none; flex: none; border: 0; background: none; color: var(--accent); font-weight: 600; padding: 0 2px 0 4px; }
+body.searching #cancelSearch { display: block; }
+
+nav#tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; height: var(--nav); padding: 0 var(--gr) env(safe-area-inset-bottom) var(--gl); display: flex; background: var(--surface); border-top: 1px solid var(--border); }
+nav#tabs a { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--muted); font-size: 11px; font-weight: 550; }
+nav#tabs a svg { width: 23px; height: 23px; }
+nav#tabs a.on { color: var(--accent); }
+nav#tabs a.on svg { fill: var(--accent-soft); }
+nav#tabs a.on::before { content: ""; position: absolute; top: -1px; width: 28px; height: 3px; border-radius: 0 0 3px 3px; background: var(--accent); }
+main { padding: var(--head) 0 calc(var(--nav) + 28px); }
+body.flush main { padding-top: 0; }
+.pad { padding-left: var(--gl); padding-right: var(--gr); }
+section.view { animation: fade .18s ease-out; }
+@keyframes fade { from { opacity: 0; } }
+@media (min-width: 860px) {
+    header { gap: 14px; }
+    nav#tabs { position: static; height: auto; padding: 0; background: none; border: 0; gap: 2px; margin-left: 2px; align-items: center; }
+    nav#tabs a { flex: none; height: 38px; white-space: nowrap; flex-direction: row; gap: 7px; padding: 0 14px; border-radius: 999px; font-size: 14px; color: var(--text-2); }
+    nav#tabs a:hover { color: var(--text); background: rgba(236,232,225,.07); }
+    nav#tabs a svg { width: 17px; height: 17px; }
+    nav#tabs a.on { background: var(--accent-soft); }
+    nav#tabs a.on::before { display: none; }
+    #searchBtn, #cancelSearch, body.searching #cancelSearch { display: none; }
+    #searchForm, body.searching #searchForm { flex: 0 1 340px; }
+    #q, body.searching #q { width: 100%; padding: 0 38px 0 40px; opacity: 1; }
+    body.over:not(.scrolled) #q { background: rgba(27,26,24,.6); }
+    #searchForm .glass, body:not(.searching) #searchForm .glass { display: block; }
+    body:not(.searching) #qClear { display: grid; }
+    body.searching .brand { display: flex; }
+    main { padding-bottom: 56px; }
+}
+
+/* ---------- shared ---------- */
+.sec { margin-top: 24px; }
+@media (min-width: 860px) { .sec { margin-top: 34px; } }
+.sec h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; font-size: 18px; font-weight: 750; letter-spacing: -.2px; }
+@media (min-width: 860px) { .sec h2 { font-size: 21px; margin-bottom: 14px; } }
+.sec h2 small { color: var(--muted); font-weight: 500; font-size: 13px; letter-spacing: 0; }
+.sec h2 .more { margin-left: auto; color: var(--muted); font-size: 13.5px; font-weight: 600; }
+.sec h2 .more:hover { color: var(--accent); }
+.sec h2 .arrows + .more, .sec h2 .more + .arrows { margin-left: 0; }
+.note { color: var(--muted); padding: 16px 0; margin: 0; }
+.note.bad { color: var(--bad); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 20px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); color: var(--text); font-weight: 650; white-space: nowrap; transition: transform .12s, background-color .15s, filter .15s; }
+.btn:active { transform: scale(.97); }
+.btn:hover { filter: brightness(1.1); }
+.btn:disabled { opacity: .4; pointer-events: none; }
+.btn.primary { background: var(--text); border-color: var(--text); color: var(--bg); }
+.btn.primary:hover { filter: brightness(.92); }
+.btn.ghost { background: rgba(236,232,225,.14); border-color: transparent; backdrop-filter: blur(8px); }
+.btn.on { color: var(--accent); }
+.btn svg { width: 18px; height: 18px; }
+.btn.small { min-height: 36px; padding: 0 14px; font-size: 14px; border-radius: 10px; }
+.seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 12px; background: var(--surface-2); max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.seg::-webkit-scrollbar { display: none; }
+.seg button { min-height: 38px; padding: 0 15px; border: 0; border-radius: 9px; background: none; color: var(--text-2); font-weight: 650; font-size: 14px; white-space: nowrap; }
+.seg button[aria-pressed="true"] { background: var(--surface-3); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+.seg button small { font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 4px; }
+.chips { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding: 2px 0; }
+.chips::-webkit-scrollbar { display: none; }
+.chips button { flex: none; min-height: 34px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--border); background: none; color: var(--text-2); font-size: 13.5px; font-weight: 600; }
+.chips button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 12.5px; color: var(--text-2); background: var(--surface-2); white-space: nowrap; }
+.chip.accent { color: var(--accent); background: var(--accent-soft); }
+.chip.ok { color: var(--ok); background: rgba(127,191,143,.12); }
+.star { color: var(--star); }
+
+/* Rails */
+.rail { display: flex; gap: var(--gap); overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none; scroll-behavior: smooth;
+    margin: -8px 0 -4px; padding: 8px var(--gr) 12px var(--gl); scroll-padding-left: var(--gl); }
+.rail::-webkit-scrollbar { display: none; }
+.rail > * { flex: none; }
+.arrows { display: none; gap: 6px; margin-left: auto; }
+@media (hover: hover) and (min-width: 860px) { .arrows { display: inline-flex; } }
+.arrows button { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); display: grid; place-items: center; padding: 0; }
+.arrows button:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); }
+.arrows button:disabled { opacity: .3; }
+.arrows svg { width: 16px; height: 16px; }
+
+/* Poster cards */
+.card { display: block; width: var(--poster); min-width: 0; }
+.grid .card { width: auto; }
+.poster { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; background: var(--surface-2); transition: transform .15s; }
+.poster .ph { position: absolute; inset: 0; display: grid; place-items: center; padding: 10px; text-align: center; font-size: 13px; font-weight: 650; color: var(--muted); }
+.card:active .poster { transform: scale(.96); }
+@media (hover: hover) { .card:hover .poster { transform: translateY(-3px); box-shadow: 0 10px 24px rgba(0,0,0,.45); } .card:hover .ct { color: var(--accent); } }
+.poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.tag { position: absolute; left: 6px; top: 6px; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 750; background: rgba(20,19,17,.88); color: var(--text); z-index: 1; }
+.tag.accent { background: var(--accent); color: #1b1a18; }
+.tag.ok { background: var(--ok); color: #1b1a18; }
+.rate { position: absolute; right: 6px; bottom: 6px; padding: 1px 6px; border-radius: 6px; font-size: 11px; font-weight: 750; background: rgba(20,19,17,.85); color: var(--star); z-index: 1; }
+.pbar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(0,0,0,.55); z-index: 1; }
+.pbar i { display: block; height: 100%; background: var(--accent); }
+.card .ct { margin-top: 8px; font-size: 13.5px; font-weight: 600; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; transition: color .15s; }
+.card .cm { margin-top: 2px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 12px; }
+@media (min-width: 560px) { .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 22px 16px; } }
+@media (min-width: 1400px) { .grid { grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); } }
+.grid > .card { content-visibility: auto; contain-intrinsic-size: auto 280px; }
+.skel { background: var(--surface); border-radius: 10px; }
+.skel.p { width: var(--poster); aspect-ratio: 2 / 3; }
+.skel.w { width: var(--wide); aspect-ratio: 16 / 9; }
+.grid .skel.p { width: auto; }
+
+/* Wide cards (continue watching, new on TV) */
+.wide { position: relative; display: block; width: var(--wide); }
+.wide > a { display: block; }
+.wide .shot { position: relative; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: var(--surface-2); transition: transform .15s; }
+.wide a:active .shot { transform: scale(.97); }
+@media (hover: hover) { .wide a:hover .shot { transform: translateY(-3px); box-shadow: 0 10px 24px rgba(0,0,0,.45); } }
+.wide .shot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.wide .shot img.cut { inset: 8px 8px 8px auto; width: auto; height: calc(100% - 16px); aspect-ratio: 2 / 3; border-radius: 8px; box-shadow: 0 8px 20px rgba(0,0,0,.5); }
+.wide .shot:has(> img.cut) { background: radial-gradient(120% 90% at 75% 30%, var(--surface-3), var(--surface) 70%); }
+.wide .shot::after { content: ""; position: absolute; inset: 30% 0 0; background: linear-gradient(transparent, rgba(12,11,10,.94)); }
+.wide .play { position: absolute; left: 12px; right: 12px; bottom: 13px; z-index: 1; display: flex; align-items: center; gap: 10px; }
+.wide .play i { width: 36px; height: 36px; border-radius: 50%; background: rgba(236,232,225,.94); color: #1b1a18; display: grid; place-items: center; flex: none; }
+.wide .play i svg { width: 16px; height: 16px; fill: currentColor; stroke: none; margin-left: 2px; }
+.wide .play div { min-width: 0; }
+.wide .play b { display: block; font-size: 14.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wide .play small { display: block; font-size: 12.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wide .x { position: absolute; top: 6px; right: 6px; z-index: 2; width: 30px; height: 30px; border-radius: 50%; border: 0; background: rgba(20,19,17,.75); color: var(--text-2); display: grid; place-items: center; padding: 0; opacity: .85; }
+.wide .x svg { width: 15px; height: 15px; }
+.wide .x:hover { color: var(--text); opacity: 1; }
+
+/* ---------- hero (home and title pages) ---------- */
+.hero { position: relative; min-height: min(78vh, 720px); display: flex; align-items: flex-end; overflow: hidden; background: var(--surface); }
+.hero .hbg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 20%; transition: opacity .5s; }
+.hero::after { content: ""; position: absolute; inset: 0; background: linear-gradient(0deg, var(--bg) 0, rgba(27,26,24,.75) 28%, rgba(27,26,24,.1) 62%, rgba(27,26,24,.35) 100%), linear-gradient(90deg, rgba(27,26,24,.7), transparent 60%); }
+.hero .hin { position: relative; z-index: 1; width: 100%; padding-top: calc(var(--head) + 40px); padding-bottom: 22px; }
+.hero .hlogo { display: block; max-width: min(76vw, 440px); max-height: 140px; object-fit: contain; object-position: left bottom; margin-bottom: 14px; filter: drop-shadow(0 0 1px rgba(236,232,225,.55)) drop-shadow(0 0 12px rgba(236,232,225,.18)) drop-shadow(0 4px 18px rgba(0,0,0,.6)); }
+.hero h1 { margin: 0 0 10px; font-size: clamp(28px, 6vw, 52px); line-height: 1.05; letter-spacing: -1px; font-weight: 800; max-width: 760px; text-shadow: 0 2px 16px rgba(0,0,0,.5); }
+.hmeta { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; color: var(--text-2); font-size: 14px; margin: 0 0 10px; }
+.htext { max-width: 640px; margin: 0 0 18px; color: var(--text-2); font-size: 15px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.hbtns { display: flex; flex-wrap: wrap; gap: 10px; }
+.dots { position: absolute; z-index: 2; right: var(--gr); bottom: 26px; display: flex; gap: 6px; }
+.dots button { width: 8px; height: 8px; padding: 0; border: 0; border-radius: 4px; background: rgba(236,232,225,.35); transition: width .2s, background-color .2s; }
+.dots button[aria-pressed="true"] { width: 22px; background: var(--text); }
+@media (max-width: 859px) { .hero { min-height: 72vh; } .dots { display: none; } }
+.hero.title { min-height: min(70vh, 640px); }
+.hero.title .htext { -webkit-line-clamp: 4; }
+
+/* ---------- title page ---------- */
+.facts { display: grid; gap: 6px; margin: 0; color: var(--text-2); font-size: 14px; max-width: 900px; }
+.facts b { color: var(--muted); font-weight: 600; margin-right: 6px; }
+.about p { max-width: 900px; color: var(--text-2); margin: 0 0 14px; }
+.seasons { margin-bottom: 14px; }
+.eps { display: grid; gap: 14px; }
+@media (min-width: 1100px) { .eps { grid-template-columns: 1fr 1fr; gap: 18px 28px; } }
+.ep { display: grid; grid-template-columns: minmax(130px, 34%) 1fr auto; gap: 12px; align-items: start; }
+.ep .eshot { position: relative; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: var(--surface-2); display: block; }
+.ep .eshot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.ep .eshot .num { position: absolute; left: 6px; bottom: 6px; z-index: 1; padding: 1px 7px; border-radius: 6px; background: rgba(20,19,17,.85); font-size: 12px; font-weight: 750; }
+@media (hover: hover) { .ep .eshot:hover { box-shadow: 0 0 0 2px var(--accent); } }
+.ep .et { display: block; font-weight: 650; font-size: 14.5px; line-height: 1.3; }
+.ep .et:hover { color: var(--accent); }
+.ep .em { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+.ep .ex { margin: 6px 0 0; color: var(--text-2); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.ep.future { opacity: .55; }
+.ep.future .eshot { pointer-events: none; }
+.check { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--border); background: none; color: var(--muted); display: grid; place-items: center; padding: 0; }
+.check svg { width: 17px; height: 17px; }
+.check[aria-pressed="true"] { background: var(--ok); border-color: var(--ok); color: #1b1a18; }
+.ep.seen .et { color: var(--text-2); }
+.people { display: flex; flex-wrap: wrap; gap: 8px; }
+.people a { padding: 6px 12px; border-radius: 999px; background: var(--surface-2); font-size: 13px; color: var(--text-2); }
+.people a:hover { color: var(--accent); }
+
+/* ---------- calendar ---------- */
+.day { margin-top: 22px; }
+.day h3 { margin: 0 0 10px; font-size: 15px; font-weight: 750; color: var(--text-2); }
+.day h3.today { color: var(--accent); }
+.crow { display: grid; grid-template-columns: 56px 1fr auto; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.crow img { width: 56px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 6px; background: var(--surface-2); }
+.crow b { display: block; font-size: 14.5px; }
+.crow small { display: block; color: var(--muted); font-size: 12.5px; }
+.crow .when { color: var(--text-2); font-size: 13px; text-align: right; white-space: nowrap; }
+.crow.seen b { color: var(--muted); }
+
+/* ---------- player ---------- */
+body.watching header, body.watching nav#tabs { display: none; }
+body.watching main { padding: 0; }
+#player { position: fixed; inset: 0; z-index: 40; background: #000; display: flex; flex-direction: column; }
+.ptop { flex: none; display: flex; align-items: center; gap: 8px; padding: calc(4px + var(--top)) var(--gr) 4px max(8px, env(safe-area-inset-left)); background: #0d0d0c; border-bottom: 1px solid #23221f; min-height: 52px; }
+.ptitle { min-width: 0; flex: 1; }
+.ptitle b { display: block; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ptitle small { display: block; font-size: 12.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pacts { display: flex; gap: 6px; flex: none; }
+.pacts .btn { min-height: 38px; padding: 0 12px; font-size: 13.5px; border-radius: 10px; }
+@media (max-width: 600px) { .pacts .lbl { display: none; } .pacts .btn { padding: 0 10px; } }
+.frame { position: relative; flex: 1; min-height: 0; }
+.frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #000; }
+.frame .msg { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); text-align: center; padding: 20px; }
+.sheet { position: absolute; z-index: 5; top: calc(56px + var(--top)); right: var(--gr); width: min(340px, calc(100vw - 32px)); max-height: calc(100% - 80px); overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 8px; box-shadow: 0 20px 50px rgba(0,0,0,.6); }
+.sheet h4 { margin: 6px 8px 8px; font-size: 13px; color: var(--muted); font-weight: 650; }
+.sheet button.prov { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 10px; border: 0; border-radius: 10px; background: none; text-align: left; font-weight: 600; }
+.sheet button.prov:hover { background: var(--surface-2); }
+.sheet button.prov[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.sheet button.prov small { margin-left: auto; color: var(--muted); font-weight: 500; font-size: 12px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.dot.ok { background: var(--ok); } .dot.down { background: var(--bad); }
+.sheet label { display: flex; align-items: center; gap: 10px; padding: 10px; font-size: 14px; color: var(--text-2); border-top: 1px solid var(--border); margin-top: 6px; }
+.sheet label input { width: 18px; height: 18px; accent-color: var(--accent); }
+.sheet p { margin: 0 10px 8px; color: var(--muted); font-size: 12.5px; }
+.toast { position: absolute; z-index: 6; right: var(--gr); bottom: calc(18px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 20px 50px rgba(0,0,0,.6); max-width: calc(100vw - 32px); }
+.toast span { font-size: 14px; color: var(--text-2); }
+.toast b { color: var(--text); }
+
+/* ---------- TV ---------- */
+html.tv .card .ct { font-size: 17px; }
+html.tv .hero .hin { padding-bottom: 36px; }
+html.tv .ep .et { font-size: 18px; }
+html.tv .ptop { min-height: 64px; }
+</style>
+</head>
+<body>
+<header>
+    <a class="brand" href="/" aria-label="West home">
+        <svg viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#2a2926"/><path d="M136 300a120 120 0 0 1 240 0z" fill="#d97757"/><rect x="104" y="324" width="304" height="26" rx="13" fill="#ece8e1"/><rect x="160" y="372" width="192" height="22" rx="11" fill="#ece8e1" opacity=".55"/><path d="M234 214l50 32-50 32z" fill="#2a2926"/></svg>
+        <span>West</span>
+    </a>
+    <nav id="tabs">
+        <a href="/" data-tab="home"><svg class="i" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>Home</a>
+        <a href="/browse" data-tab="browse"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Browse</a>
+        <a href="/calendar" data-tab="calendar"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Calendar</a>
+        <a href="/library" data-tab="library"><svg class="i" viewBox="0 0 24 24"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>My list</a>
+    </nav>
+    <form id="searchForm" role="search" action="/search">
+        <svg class="i glass" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="q" name="q" type="search" placeholder="Movies and shows" autocomplete="off" enterkeyhint="search" aria-label="Search">
+        <button id="qClear" class="iconbtn" type="button" aria-label="Clear"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </form>
+    <button id="searchBtn" class="iconbtn" type="button" aria-label="Search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
+    <button id="cancelSearch" type="button">Cancel</button>
+</header>
+<main id="view"></main>
+<script src="/tv.js"></script>
+<script>
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const view = $("#view");
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const ICON = {
+    play: '<svg class="i" viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z" fill="currentColor" stroke="none"/></svg>',
+    plus: '<svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+    tick: '<svg class="i" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+    x: '<svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+    back: '<svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
+    left: '<svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
+    right: '<svg class="i" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg>',
+    next: '<svg class="i" viewBox="0 0 24 24"><path d="M5 5v14l10-7zM19 5v14"/></svg>',
+    server: '<svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>',
+    film: '<svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>',
+};
+const store = {
+    get(k, d) { try { const v = localStorage.getItem("west." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem("west." + k, JSON.stringify(v)); } catch {} },
+};
+let ME = { guest: false };
+
+async function api(path, body) {
+    const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+    const r = await fetch(path, opts);
+    let j = {};
+    try { j = await r.json(); } catch {}
+    if (r.status === 401) { location.reload(); throw new Error("Sign in first"); }
+    if (!r.ok) throw new Error(j.error || `Error ${r.status}`);
+    return j;
+}
+document.addEventListener("error", (e) => { if (e.target.tagName === "IMG") e.target.classList.add("broken"); }, true);
+
+// ---------- formatting ----------
+const pad2 = (n) => String(n).padStart(2, "0");
+const epCode = (s, e) => `S${s} · E${e}`;
+function dayLabel(ts) {
+    const d = new Date(ts * 1000), now = new Date();
+    const day = (x) => Math.floor((new Date(x.getFullYear(), x.getMonth(), x.getDate())) / 864e5);
+    const diff = day(d) - day(now);
+    if (diff === 0) return "Today";
+    if (diff === 1) return "Tomorrow";
+    if (diff === -1) return "Yesterday";
+    return d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) });
+}
+const shortDate = (ts) => new Date(ts * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+const clock = (ts) => new Date(ts * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+const mins = (t) => { t = Math.round(t / 60); return t >= 60 ? `${Math.floor(t / 60)}h ${t % 60}m` : `${t}m`; };
+const watchUrl = (it, s, e, t) => it.type === "movie" ? `/watch/movie/${it.id}${t ? `?t=${Math.floor(t)}` : ""}` : `/watch/series/${it.id}/${s}/${e}${t ? `?t=${Math.floor(t)}` : ""}`;
+
+// ---------- pieces ----------
+function cardHTML(it, extra = {}) {
+    const metaLine = extra.meta ?? [it.year, it.type === "series" ? "Series" : "Movie"].filter(Boolean).join(" · ");
+    return `<a class="card" href="/${it.type}/${esc(it.id)}"><div class="poster"><span class="ph">${esc(it.name)}</span>`
+        + `<img loading="lazy" src="${esc(it.poster)}" alt="">${extra.tag ? `<span class="tag ${extra.tagClass || ""}">${esc(extra.tag)}</span>` : ""}`
+        + `${it.rating && !extra.noRate ? `<span class="rate">★ ${esc(it.rating)}</span>` : ""}`
+        + `${extra.pct ? `<div class="pbar"><i style="width:${Math.min(100, extra.pct)}%"></i></div>` : ""}</div>`
+        + `<div class="ct">${esc(it.name)}</div><div class="cm">${esc(metaLine)}</div></a>`;
+}
+function wideHTML(it, href, title, sub, img, opts = {}) {
+    const cut = !opts.full;
+    return `<div class="wide"><a href="${esc(href)}"><div class="shot">${img ? `<img loading="lazy" ${cut ? 'class="cut"' : ""} src="${esc(img)}" alt="">` : ""}`
+        + `${opts.tag ? `<span class="tag ${opts.tagClass || ""}">${esc(opts.tag)}</span>` : ""}`
+        + `<div class="play"><i>${ICON.play}</i><div><b>${esc(title)}</b><small>${esc(sub)}</small></div></div>`
+        + `${opts.pct ? `<div class="pbar"><i style="width:${Math.min(100, opts.pct)}%"></i></div>` : ""}</div></a>`
+        + `${opts.hide ? `<button class="x" data-hide="${esc(opts.hide)}" data-type="${esc(it.type)}" aria-label="Remove from Continue watching">${ICON.x}</button>` : ""}</div>`;
+}
+function railHTML(id, title, inner, more) {
+    return `<section class="sec" id="${id}"><h2 class="pad">${title}${more ? `<a class="more" href="${esc(more)}">See all</a>` : ""}`
+        + `<span class="arrows"><button data-dir="-1" aria-label="Back">${ICON.left}</button><button data-dir="1" aria-label="More">${ICON.right}</button></span></h2>`
+        + `<div class="rail">${inner}</div></section>`;
+}
+const skeletons = (n, cls) => Array.from({ length: n }, () => `<div class="skel ${cls}"></div>`).join("");
+function fillRail(sec, html, emptyText) {
+    if (!sec) return;
+    if (!html) { if (emptyText) { $(".rail", sec).outerHTML = `<p class="note pad">${esc(emptyText)}</p>`; } else sec.remove(); return; }
+    $(".rail", sec).innerHTML = html;
+    arrowsState($(".rail", sec));
+}
+function arrowsState(rail) {
+    const sec = rail.closest(".sec"); if (!sec) return;
+    const [a, b] = $$(".arrows button", sec);
+    if (!a) return;
+    a.disabled = rail.scrollLeft < 8;
+    b.disabled = rail.scrollLeft + rail.clientWidth > rail.scrollWidth - 8;
+}
+document.addEventListener("click", (e) => {
+    const b = e.target.closest(".arrows button");
+    if (b) { const rail = $(".rail", b.closest(".sec")); rail.scrollBy({ left: rail.clientWidth * 0.85 * Number(b.dataset.dir) }); }
+});
+document.addEventListener("scroll", (e) => { if (e.target.classList?.contains("rail")) arrowsState(e.target); }, true);
+
+// ---------- router ----------
+let navTok = 0;
+const scrolls = {};
+function go(url, replace = false) {
+    scrolls[location.pathname + location.search] = scrollY;
+    if (replace) history.replaceState({}, "", url); else history.pushState({}, "", url);
+    route();
+}
+document.addEventListener("click", (e) => {
+    const a = e.target.closest("a[href]");
+    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || a.target) return;
+    const u = new URL(a.href, location.href);
+    if (u.origin !== location.origin) return;
+    e.preventDefault();
+    go(u.pathname + u.search);
+});
+addEventListener("popstate", route);
+addEventListener("scroll", () => document.body.classList.toggle("scrolled", scrollY > 40), { passive: true });
+
+function setTab(name) { $$("nav#tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === name)); }
+function page(cls = "") {
+    stopPlayer();
+    document.body.classList.remove("over", "flush", "watching");
+    if (cls) document.body.classList.add(...cls.split(" "));
+    view.innerHTML = "";
+    const s = document.createElement("section");
+    s.className = "view";
+    view.append(s);
+    return s;
+}
+function restoreScroll() {
+    const y = scrolls[location.pathname + location.search];
+    requestAnimationFrame(() => scrollTo(0, y || 0));
+}
+
+async function route() {
+    const tok = ++navTok;
+    const path = location.pathname.replace(/\/+$/, "") || "/";
+    const q = new URLSearchParams(location.search);
+    clearInterval(heroTimer);
+    let m;
+    try {
+        if (path === "/") await home(tok);
+        else if (path === "/browse") await browse(tok, q);
+        else if (path === "/search") await searchView(tok, q.get("q") || "");
+        else if (path === "/calendar") await calendarView(tok);
+        else if (path === "/library") await libraryView(tok, q.get("s") || "list");
+        else if ((m = path.match(/^\/(movie|series)\/(tt\d+)$/))) await titleView(tok, m[1], m[2], q);
+        else if ((m = path.match(/^\/watch\/movie\/(tt\d+)$/))) await watchView(tok, "movie", m[1], 0, 0, q);
+        else if ((m = path.match(/^\/watch\/series\/(tt\d+)\/(\d+)\/(\d+)$/))) await watchView(tok, "series", m[1], +m[2], +m[3], q);
+        else { const s = page(); s.innerHTML = `<p class="note pad">Nothing here. <a href="/" style="color:var(--accent)">Go home</a></p>`; }
+    } catch (err) {
+        if (tok !== navTok) return;
+        const s = page();
+        s.innerHTML = `<p class="note bad pad">${esc(err.message || err)}</p>`;
+    }
+    if (tok === navTok && !location.pathname.startsWith("/watch")) {
+        if (window.TV && TV.on) setTimeout(() => TV.focusFirst && TV.focusFirst(), 50);
+    }
+}
+
+// ---------- search box ----------
+const qInput = $("#q");
+$("#searchBtn").onclick = () => { document.body.classList.add("searching"); qInput.focus(); };
+$("#cancelSearch").onclick = () => { document.body.classList.remove("searching"); qInput.value = ""; if (location.pathname === "/search") history.back(); };
+$("#qClear").onclick = () => { qInput.value = ""; qInput.focus(); };
+let qTimer;
+qInput.addEventListener("input", () => {
+    clearTimeout(qTimer);
+    const v = qInput.value.trim();
+    if (v.length < 2) return;
+    qTimer = setTimeout(() => go("/search?q=" + encodeURIComponent(v), location.pathname === "/search"), 350);
+});
+$("#searchForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const v = qInput.value.trim();
+    if (v) go("/search?q=" + encodeURIComponent(v), location.pathname === "/search");
+    qInput.blur();
+});
+
+// ---------- home ----------
+let heroTimer;
+async function home(tok) {
+    setTab("home");
+    const s = page("over flush");
+    document.title = "West";
+    s.innerHTML = `<div class="hero" id="hero"><div class="hin pad"><h1>&nbsp;</h1></div></div>`
+        + (ME.guest ? "" : railHTML("cont", "Continue watching", skeletons(4, "w")))
+        + railHTML("airing", 'New on TV <small>aired today and yesterday</small>', skeletons(8, "p"))
+        + railHTML("pm", "Popular movies", skeletons(8, "p"), "/browse?type=movie&list=popular")
+        + railHTML("ps", "Popular series", skeletons(8, "p"), "/browse?type=series&list=popular")
+        + railHTML("nm", "New movies", skeletons(8, "p"), "/browse?type=movie&list=new")
+        + railHTML("ts", "Top rated series", skeletons(8, "p"), "/browse?type=series&list=top")
+        + railHTML("tm", "Top rated movies", skeletons(8, "p"), "/browse?type=movie&list=top");
+    restoreScroll();
+    const live = () => tok === navTok;
+    if (!ME.guest) api("/api/continue").then((r) => live() && fillRail($("#cont"), contHTML(r.items))).catch(() => live() && fillRail($("#cont"), ""));
+    api("/api/airing").then((r) => live() && fillRail($("#airing"), r.items.map((it) => cardHTML(it, { tag: `S${it.s} E${it.e}`, meta: it.net || it.ep })).join(""))).catch(() => live() && fillRail($("#airing"), ""));
+    const rails = [["pm", "movie", "popular"], ["ps", "series", "popular"], ["nm", "movie", "new"], ["ts", "series", "top"], ["tm", "movie", "top"]];
+    for (const [id, type, list] of rails) {
+        api(`/api/catalog?type=${type}&list=${list}`).then((r) => {
+            if (!live()) return;
+            fillRail($("#" + id), r.items.slice(0, 30).map((it) => cardHTML(it)).join(""), "Could not load this list.");
+            if (id === "pm") heroFrom(r.items.filter((x) => x.bg).slice(0, 6), tok);
+        }).catch(() => live() && fillRail($("#" + id), "", "Could not load this list."));
+    }
+}
+function contHTML(items) {
+    return items.map((it) => {
+        const pct = it.d ? (it.t / it.d) * 100 : 0;
+        if (it.type === "movie") {
+            return wideHTML(it, watchUrl(it, 0, 0, it.t), it.name, pct ? `${mins(it.d - it.t)} left` : "Movie", it.bg || it.poster, { full: !!it.bg, pct, hide: it.id });
+        }
+        const sub = `${epCode(it.s, it.e)}${it.ep ? " · " + it.ep : ""}`;
+        const tag = it.new > 1 ? `${it.new} new` : it.new || it.fresh ? "New" : "";
+        return wideHTML(it, watchUrl(it, it.s, it.e, it.t), it.name, sub, it.thumb || it.bg || it.poster, { full: !!(it.thumb || it.bg), pct, hide: it.id, tag, tagClass: "accent" });
+    }).join("");
+}
+function heroFrom(items, tok) {
+    const hero = $("#hero");
+    if (!hero || !items.length) return;
+    let i = 0;
+    const show = () => {
+        if (tok !== navTok) return;
+        const it = items[i];
+        hero.innerHTML = `<img class="hbg" src="${esc(it.bg.replace("/medium/", "/large/"))}" alt=""><div class="hin pad">`
+            + (it.logo ? `<img class="hlogo" src="${esc(it.logo)}" alt="${esc(it.name)}">` : `<h1>${esc(it.name)}</h1>`)
+            + `<p class="hmeta">${[it.year, it.rating ? `<span class="star">★</span> ${esc(it.rating)}` : "", (it.genres || []).slice(0, 3).join(", ")].filter(Boolean).map((x) => `<span>${x}</span>`).join("")}</p>`
+            + `<p class="htext">${esc(it.text || "")}</p><div class="hbtns"><a class="btn primary" href="${watchUrl(it)}">${ICON.play}Play</a>`
+            + `<a class="btn ghost" href="/${it.type}/${it.id}">Details</a></div></div>`
+            + `<div class="dots">${items.map((_, k) => `<button aria-label="Show ${k + 1}" aria-pressed="${k === i}" data-k="${k}"></button>`).join("")}</div>`;
+        const logo = $(".hlogo", hero);
+        if (logo) logo.addEventListener("error", () => logo.replaceWith(Object.assign(document.createElement("h1"), { textContent: it.name })));
+        $$(".dots button", hero).forEach((b) => b.onclick = () => { i = +b.dataset.k; show(); restart(); });
+    };
+    const restart = () => { clearInterval(heroTimer); heroTimer = setInterval(() => { i = (i + 1) % items.length; show(); }, 9000); };
+    show();
+    if (!(window.TV && TV.on)) restart();
+}
+
+// ---------- browse ----------
+let genresCache;
+async function browse(tok, q) {
+    setTab("browse");
+    const type = q.get("type") === "series" ? "series" : "movie";
+    const list = ["popular", "top", "new"].includes(q.get("list")) ? q.get("list") : "popular";
+    const genre = q.get("genre") || "";
+    const s = page();
+    document.title = "Browse · West";
+    genresCache = genresCache || await api("/api/genres");
+    if (tok !== navTok) return;
+    const year = new Date().getFullYear();
+    const genres = list === "new" ? Array.from({ length: 8 }, (_, k) => String(year - k)) : genresCache[type];
+    const link = (o) => { const p = new URLSearchParams({ type, list, ...(genre ? { genre } : {}), ...o }); if (!p.get("genre")) p.delete("genre"); return "/browse?" + p; };
+    s.innerHTML = `<div class="pad sec" style="margin-top:18px;display:grid;gap:12px">`
+        + `<div style="display:flex;flex-wrap:wrap;gap:10px"><div class="seg" id="bt">${[["movie", "Movies"], ["series", "Series"]].map(([k, l]) => `<button data-href="${esc(link({ type: k, genre: "" }))}" aria-pressed="${k === type}">${l}</button>`).join("")}</div>`
+        + `<div class="seg" id="bl">${[["popular", "Popular"], ["top", "Top rated"], ["new", "New"]].map(([k, l]) => `<button data-href="${esc(link({ list: k, genre: "" }))}" aria-pressed="${k === list}">${l}</button>`).join("")}</div></div>`
+        + `<div class="chips"><button data-href="${esc(link({ genre: "" }))}" aria-pressed="${!genre}">${list === "new" ? "This year" : "All genres"}</button>${genres.map((g) => `<button data-href="${esc(link({ genre: g }))}" aria-pressed="${g === genre}">${esc(g)}</button>`).join("")}</div>`
+        + `</div><div class="pad sec" style="margin-top:18px"><div class="grid" id="bg">${skeletons(18, "p")}</div><div id="more" style="height:40px"></div></div>`;
+    $$("[data-href]", s).forEach((b) => b.onclick = () => go(b.dataset.href, true));
+    const grid = $("#bg", s);
+    let skip = 0, busy = false, done = false;
+    const seen = new Set();
+    const load = async () => {
+        if (busy || done) return;
+        busy = true;
+        try {
+            const r = await api(`/api/catalog?type=${type}&list=${list}${genre ? "&genre=" + encodeURIComponent(genre) : ""}${skip ? "&skip=" + skip : ""}`);
+            if (tok !== navTok) return;
+            if (!skip) grid.innerHTML = "";
+            const fresh = r.items.filter((x) => !seen.has(x.id));
+            fresh.forEach((x) => seen.add(x.id));
+            grid.insertAdjacentHTML("beforeend", fresh.map((it) => cardHTML(it)).join(""));
+            skip += r.items.length;
+            if (!r.items.length || skip > 1500) done = true;
+            if (!grid.children.length) grid.outerHTML = `<p class="note">Nothing in this list.</p>`;
+        } catch (err) {
+            if (!skip) grid.outerHTML = `<p class="note bad">${esc(err.message)}</p>`;
+            done = true;
+        } finally { busy = false; }
+    };
+    await load();
+    restoreScroll();
+    const io = new IntersectionObserver((es) => { if (es[0].isIntersecting) load(); }, { rootMargin: "800px" });
+    io.observe($("#more", s));
+}
+
+// ---------- search ----------
+async function searchView(tok, q) {
+    setTab("");
+    const s = page();
+    document.title = `${q} · West`;
+    if (qInput.value.trim() !== q) qInput.value = q;
+    if (matchMedia("(max-width: 859px)").matches) document.body.classList.add("searching");
+    if (q.trim().length < 2) { s.innerHTML = `<p class="note pad">Type at least two letters.</p>`; return; }
+    s.innerHTML = `<div class="pad sec"><div class="grid">${skeletons(12, "p")}</div></div>`;
+    const r = await api("/api/search?q=" + encodeURIComponent(q));
+    if (tok !== navTok) return;
+    const block = (title, items) => items.length ? `<div class="pad sec"><h2>${title} <small>${items.length}</small></h2><div class="grid">${items.map((it) => cardHTML(it)).join("")}</div></div>` : "";
+    s.innerHTML = block("Movies", r.movies) + block("Series", r.series) || `<p class="note pad">Nothing found for “${esc(q)}”.</p>`;
+    restoreScroll();
+}
+
+// ---------- title page ----------
+async function titleView(tok, type, id, q) {
+    setTab("");
+    const s = page("over flush");
+    s.innerHTML = `<div class="hero title"><div class="hin pad"><h1>&nbsp;</h1></div></div>`;
+    const m = await api(`/api/meta?type=${type}&id=${id}`);
+    if (tok !== navTok) return;
+    document.title = `${m.name} · West`;
+    const st = m.state || { seen: [], listed: false };
+    const seen = new Set(st.seen);
+    const eps = (m.episodes || []);
+    const now = Date.now() / 1000;
+    const isAired = (x) => x.at && x.at <= now;
+    // What the main button plays: resume, the next unwatched aired episode, or the first one.
+    let playHref = watchUrl(m), playLabel = "Play";
+    if (type === "movie") {
+        if (st.t > 30 && !seen.has("movie")) { playHref = watchUrl(m, 0, 0, st.t); playLabel = `Resume · ${mins(st.d - st.t)} left`; }
+    } else {
+        const regular = eps.filter((x) => x.s > 0);
+        const cur = regular.find((x) => x.s === st.s && x.e === st.e);
+        let target = null;
+        if (cur && st.t > 30 && !seen.has(`${cur.s}:${cur.e}`)) { target = cur; playHref = watchUrl(m, cur.s, cur.e, st.t); playLabel = `Resume ${epCode(cur.s, cur.e)}`; }
+        else {
+            const lastIdx = regular.reduce((acc, x, k) => seen.has(`${x.s}:${x.e}`) ? k : acc, -1);
+            target = regular.slice(lastIdx + 1).find((x) => isAired(x) && !seen.has(`${x.s}:${x.e}`)) || null;
+            if (target) { playHref = watchUrl(m, target.s, target.e); playLabel = lastIdx >= 0 ? `Watch ${epCode(target.s, target.e)}` : "Play S1 · E1"; }
+            else if (regular.length && lastIdx >= 0) { playHref = ""; playLabel = "All caught up"; }
+            else if (regular.length) { const f = regular.find(isAired); if (f) playHref = watchUrl(m, f.s, f.e); else playHref = ""; }
+        }
+    }
+    const facts = [
+        m.director?.length && `<div><b>Director</b>${esc(m.director.join(", "))}</div>`,
+        m.writer?.length && `<div><b>Writer</b>${esc(m.writer.join(", "))}</div>`,
+        m.country && `<div><b>Country</b>${esc(m.country)}</div>`,
+        m.awards && `<div><b>Awards</b>${esc(m.awards)}</div>`,
+    ].filter(Boolean).join("");
+    const metaBits = [m.year, m.runtime, m.rating ? `<span class="star">★</span> ${esc(m.rating)}` : "", (m.genres || []).join(", "), m.status && type === "series" ? m.status : ""].filter(Boolean);
+    s.innerHTML = `<div class="hero title">${m.bg ? `<img class="hbg" src="${esc(m.bg.replace("/medium/", "/large/"))}" alt="">` : ""}<div class="hin pad">`
+        + (m.logo ? `<img class="hlogo" src="${esc(m.logo)}" alt="${esc(m.name)}">` : `<h1>${esc(m.name)}</h1>`)
+        + `<p class="hmeta">${metaBits.map((x) => `<span>${x}</span>`).join("")}</p><p class="htext">${esc(m.text)}</p>`
+        + `<div class="hbtns">${playHref ? `<a class="btn primary" href="${esc(playHref)}">${ICON.play}${esc(playLabel)}</a>` : `<span class="btn" aria-disabled="true">${esc(playLabel)}</span>`}`
+        + (ME.guest ? "" : `<button class="btn ghost ${st.listed ? "on" : ""}" id="listBtn">${st.listed ? ICON.tick + "On my list" : ICON.plus + "My list"}</button>`)
+        + (type === "movie" && !ME.guest ? `<button class="btn ghost ${seen.has("movie") ? "on" : ""}" id="seenBtn">${ICON.tick}${seen.has("movie") ? "Watched" : "Mark watched"}</button>` : "")
+        + (m.trailers?.length ? `<button class="btn ghost" id="trailerBtn">${ICON.film}Trailer</button>` : "")
+        + `</div></div></div>`
+        + (type === "series" && eps.length ? `<div class="pad sec" id="epsec"><h2>Episodes</h2><div class="seg seasons" id="seasons"></div><div class="eps" id="eps"></div></div>` : "")
+        + `<div class="pad sec about">${m.text && m.text.length > 260 ? `<h2>About</h2><p>${esc(m.text)}</p>` : ""}${facts ? `<div class="facts">${facts}</div>` : ""}`
+        + (m.cast?.length ? `<h2 style="margin-top:22px">Cast</h2><div class="people">${m.cast.map((c) => `<a href="/search?q=${encodeURIComponent(c)}">${esc(c)}</a>`).join("")}</div>` : "")
+        + `</div>` + railHTML("similar", "More like this", skeletons(8, "p"));
+    const logo = $(".hlogo", s);
+    if (logo) logo.addEventListener("error", () => logo.replaceWith(Object.assign(document.createElement("h1"), { textContent: m.name })));
+    $("#listBtn", s)?.addEventListener("click", async (e) => {
+        const b = e.currentTarget, on = !b.classList.contains("on");
+        b.disabled = true;
+        try { await api("/api/list", { type, id, on }); b.classList.toggle("on", on); b.innerHTML = on ? ICON.tick + "On my list" : ICON.plus + "My list"; }
+        catch (err) { alert(err.message); } finally { b.disabled = false; }
+    });
+    $("#seenBtn", s)?.addEventListener("click", async (e) => {
+        const b = e.currentTarget, on = !b.classList.contains("on");
+        b.disabled = true;
+        try { await api("/api/seen", { type, id, on }); b.classList.toggle("on", on); b.innerHTML = ICON.tick + (on ? "Watched" : "Mark watched"); }
+        catch (err) { alert(err.message); } finally { b.disabled = false; }
+    });
+    $("#trailerBtn", s)?.addEventListener("click", () => trailer(m.trailers[0]));
+    if (type === "series" && eps.length) {
+        const seasons = [...new Set(eps.map((x) => x.s))].sort((a, b) => (a === 0) - (b === 0) || a - b);
+        const want = q.has("s") ? +q.get("s") : -1;
+        const curS = seasons.includes(want) ? want : seasons.includes(st.s) ? st.s : (seasons.find((x) => x > 0) ?? seasons[0]);
+        const segs = $("#seasons", s);
+        segs.innerHTML = seasons.map((n) => `<button data-s="${n}" aria-pressed="${n === curS}">${n === 0 ? "Specials" : "Season " + n}</button>`).join("");
+        const renderSeason = (n) => {
+            $$("button", segs).forEach((b) => b.setAttribute("aria-pressed", +b.dataset.s === n));
+            $("#eps", s).innerHTML = eps.filter((x) => x.s === n).map((x) => {
+                const k = `${x.s}:${x.e}`, future = !isAired(x), href = watchUrl(m, x.s, x.e, (st.s === x.s && st.e === x.e && !seen.has(k)) ? st.t : 0);
+                const pct = st.s === x.s && st.e === x.e && st.d && !seen.has(k) ? (st.t / st.d) * 100 : 0;
+                return `<div class="ep ${seen.has(k) ? "seen" : ""} ${future ? "future" : ""}"><a class="eshot" href="${href}">${x.thumb ? `<img loading="lazy" src="${esc(x.thumb)}" alt="">` : ""}<span class="num">E${x.e}</span>${pct ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</a>`
+                    + `<div><a class="et" href="${href}">${esc(x.name)}</a><div class="em">${x.at ? (future ? "Airs " + dayLabel(x.at) : shortDate(x.at)) : "Date unknown"}${x.rating ? ` · <span class="star">★</span> ${esc(x.rating)}` : ""}</div>${x.text ? `<p class="ex">${esc(x.text)}</p>` : ""}</div>`
+                    + (ME.guest || future ? "<span></span>" : `<button class="check" data-s="${x.s}" data-e="${x.e}" aria-pressed="${seen.has(k)}" aria-label="Watched">${ICON.tick}</button>`) + `</div>`;
+            }).join("");
+        };
+        segs.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { renderSeason(+b.dataset.s); history.replaceState({}, "", `/series/${id}?s=${b.dataset.s}`); } });
+        $("#eps", s).addEventListener("click", async (e) => {
+            const b = e.target.closest(".check"); if (!b) return;
+            const on = b.getAttribute("aria-pressed") !== "true", k = `${b.dataset.s}:${b.dataset.e}`;
+            // Marking an episode watched while earlier ones are not: offer to mark those too.
+            const earlier = on && eps.some((x) => x.s > 0 && (x.s < +b.dataset.s || (x.s === +b.dataset.s && x.e < +b.dataset.e)) && isAired(x) && !seen.has(`${x.s}:${x.e}`));
+            const upto = earlier && confirm("Also mark every earlier episode as watched?");
+            b.disabled = true;
+            try {
+                const r = await api("/api/seen", { type, id, s: +b.dataset.s, e: +b.dataset.e, on, upto });
+                seen.clear(); r.seen.forEach((x) => seen.add(x));
+                renderSeason(+$("#seasons button[aria-pressed=true]", s).dataset.s);
+            } catch (err) { alert(err.message); b.disabled = false; }
+            void k;
+        });
+        renderSeason(curS);
+    }
+    restoreScroll();
+    const g = (m.genres || [])[0];
+    api(`/api/catalog?type=${type}&list=popular${g ? "&genre=" + encodeURIComponent(g) : ""}`).then((r) => {
+        if (tok === navTok) fillRail($("#similar"), r.items.filter((x) => x.id !== id).slice(0, 24).map((it) => cardHTML(it)).join(""));
+    }).catch(() => fillRail($("#similar"), ""));
+}
+function trailer(yt) {
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.88);display:grid;place-items:center;padding:16px";
+    wrap.innerHTML = `<div style="width:min(100%,1100px);aspect-ratio:16/9;position:relative"><iframe style="position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:12px" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(yt)}?autoplay=1&rel=0"></iframe></div>`
+        + `<button class="iconbtn" style="position:absolute;top:calc(12px + env(safe-area-inset-top));right:12px;background:var(--surface-2)" aria-label="Close">${ICON.x}</button>`;
+    const close = () => { wrap.remove(); removeEventListener("keydown", onKey); };
+    const onKey = (e) => { if (e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack") { e.preventDefault(); close(); } };
+    wrap.addEventListener("click", (e) => { if (e.target === wrap || e.target.closest("button")) close(); });
+    addEventListener("keydown", onKey);
+    document.body.append(wrap);
+    $("button", wrap).focus();
+}
+
+// ---------- calendar ----------
+async function calendarView(tok) {
+    setTab("calendar");
+    const s = page();
+    document.title = "Calendar · West";
+    s.innerHTML = `<div class="pad sec"><h2>Calendar <small>your shows, two weeks back to six weeks ahead</small></h2><p class="note">Loading…</p></div>`;
+    if (ME.guest) { $(".note", s).textContent = "A guest link has no list of shows."; return; }
+    const r = await api("/api/calendar");
+    if (tok !== navTok) return;
+    const box = $(".sec", s);
+    if (!r.items.length) { $(".note", s).innerHTML = `Nothing yet. Add series to <a href="/library" style="color:var(--accent)">My list</a> or start watching one, and their episodes show up here.`; return; }
+    const groups = new Map();
+    for (const it of r.items) {
+        const d = new Date(it.at * 1000), key = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(it);
+    }
+    const now = Date.now() / 1000;
+    box.innerHTML = `<h2>Calendar <small>your shows, two weeks back to six weeks ahead</small></h2>` + [...groups.values()].map((list) => {
+        const label = dayLabel(list[0].at);
+        return `<div class="day" ${label === "Today" ? 'id="today"' : ""}><h3 class="${label === "Today" ? "today" : ""}">${esc(label)}</h3>${list.map((it) => {
+            const aired = it.at <= now;
+            const inner = `<img loading="lazy" src="${esc(it.poster)}" alt=""><div><b>${esc(it.name)}</b><small>${epCode(it.s, it.e)} · ${esc(it.ep)}</small></div><span class="when">${it.seen ? '<span class="chip ok">Watched</span>' : aired ? '<span class="chip accent">Watch</span>' : esc(clock(it.at))}</span>`;
+            return aired ? `<a class="crow ${it.seen ? "seen" : ""}" href="${watchUrl({ type: "series", id: it.id }, it.s, it.e)}">${inner}</a>` : `<a class="crow" href="/series/${it.id}?s=${it.s}">${inner}</a>`;
+        }).join("")}</div>`;
+    }).join("");
+    const today = $("#today", box) || [...$$(".day", box)].find((d) => true);
+    if (!scrolls[location.pathname] && today) requestAnimationFrame(() => scrollTo(0, Math.max(0, today.getBoundingClientRect().top + scrollY - 90)));
+    else restoreScroll();
+}
+
+// ---------- library ----------
+async function libraryView(tok, tab) {
+    setTab("library");
+    const s = page();
+    document.title = "My list · West";
+    tab = tab === "history" ? "history" : "list";
+    s.innerHTML = `<div class="pad sec"><div class="seg" id="lt"><button data-t="list" aria-pressed="${tab === "list"}">My list</button><button data-t="history" aria-pressed="${tab === "history"}">History</button></div><div id="lg" style="margin-top:18px"><div class="grid">${skeletons(12, "p")}</div></div>`
+        + `<p class="note" style="margin-top:30px;font-size:13px">${window.TV && TV.on ? "" : 'On a TV, add <b>?tv=1</b> to the address for remote-control navigation.'}</p></div>`;
+    $$("#lt button", s).forEach((b) => b.onclick = () => go("/library?s=" + b.dataset.t, true));
+    if (ME.guest) { $("#lg", s).innerHTML = `<p class="note">A guest link has no list or history.</p>`; return; }
+    const r = await api("/api/library");
+    if (tok !== navTok) return;
+    const items = tab === "list" ? r.list : r.history;
+    $("#lg", s).innerHTML = items.length ? `<div class="grid">${items.map((it) => cardHTML(it, {
+        tag: tab === "history" ? (it.type === "movie" ? (it.done ? "Watched" : "Started") : `${it.watched} watched`) : (it.type === "series" ? "Series" : ""),
+        tagClass: it.done ? "ok" : "", meta: [it.year, it.type === "series" ? "Series" : "Movie"].filter(Boolean).join(" · "),
+    })).join("")}</div>` : `<p class="note">${tab === "list" ? "Nothing on your list yet. Open a movie or show and tap “My list”." : "Nothing watched yet."}</p>`;
+    restoreScroll();
+}
+document.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-hide]");
+    if (!b) return;
+    e.preventDefault();
+    b.disabled = true;
+    try { await api("/api/hide", { type: b.dataset.type, id: b.dataset.hide }); b.closest(".wide").remove(); } catch (err) { alert(err.message); b.disabled = false; }
+});
+
+// ---------- player ----------
+let providersCache = null, player = null;
+function stopPlayer() {
+    if (!player) return;
+    player.flush(true);
+    removeEventListener("message", player.onMsg);
+    removeEventListener("keydown", player.onKey);
+    clearInterval(player.timer);
+    player = null;
+}
+function buildUrl(p, m, s, e, t) {
+    const tpl = m.type === "movie" ? p.movie : p.tv;
+    return tpl.replace(/\{(\w+)\}/g, (_, k) => ({ imdb: m.id, tmdb: m.tmdb ?? "", s, e, t: Math.max(0, Math.floor(t || 0)), color: "d97757" })[k] ?? "")
+        .replace(/([?&])(startAt|progress)=0(&|$)/, (all, a, _k, c) => c ? a : "");
+}
+function readEvent(data) {
+    // VidLink / VidFast: {type: "PLAYER_EVENT", data: {event, currentTime, duration}}; Videasy: JSON string {timestamp, duration, progress}.
+    if (typeof data === "string") { try { data = JSON.parse(data); } catch { return null; } }
+    if (!data || typeof data !== "object") return null;
+    const d = data.type === "PLAYER_EVENT" && data.data ? data.data : data.data && typeof data.data === "object" && "currentTime" in data.data ? data.data : data;
+    const t = Number(d.currentTime ?? d.timestamp ?? d.time), dur = Number(d.duration);
+    const ev = String(d.event || d.type || "");
+    if (!Number.isFinite(t) && ev !== "ended") return null;
+    return { t: Number.isFinite(t) ? t : 0, d: Number.isFinite(dur) ? dur : 0, ended: ev === "ended" || ev === "complete", ev };
+}
+async function watchView(tok, type, id, s, e, q) {
+    setTab("");
+    const root = page("watching");
+    root.innerHTML = `<div id="player"><div class="ptop"><button class="iconbtn" id="pBack" aria-label="Back">${ICON.back}</button><div class="ptitle"><b>Loading…</b><small>&nbsp;</small></div><div class="pacts"></div></div><div class="frame"><div class="msg">Loading…</div></div></div>`;
+    $("#pBack").onclick = leave;
+    const [m, pr] = await Promise.all([api(`/api/meta?type=${type}&id=${id}`), providersCache ? Promise.resolve(providersCache) : api("/api/providers")]);
+    providersCache = pr;
+    if (tok !== navTok) return;
+    const eps = (m.episodes || []).filter((x) => x.s > 0);
+    const ep = type === "series" ? (m.episodes || []).find((x) => x.s === s && x.e === e) : null;
+    const now = Date.now() / 1000;
+    const idx = ep ? eps.findIndex((x) => x.s === s && x.e === e) : -1;
+    const nextEp = idx >= 0 ? eps.slice(idx + 1).find((x) => x.at && x.at <= now) : null;
+    document.title = `${m.name}${ep ? ` ${epCode(s, e)}` : ""} · West`;
+    $(".ptitle", root).innerHTML = `<b>${esc(m.name)}</b><small>${ep ? `${epCode(s, e)} · ${esc(ep.name)}` : esc([m.year, m.runtime].filter(Boolean).join(" · "))}</small>`;
+    const list = pr.providers.filter((p) => p.needs !== "tmdb" || m.tmdb);
+    if (!list.length) { $(".frame", root).innerHTML = `<div class="msg">No player can open this title.</div>`; return; }
+    const saved = q.get("p") || store.get("provider", "");
+    let prov = list.find((p) => p.id === saved) || list.find((p) => p.health?.ok) || list[0];
+    const seenNow = new Set(m.state?.seen || []);
+    const key = type === "movie" ? "movie" : `${s}:${e}`;
+    const startT = Number(q.get("t")) || 0;
+    const acts = $(".pacts", root);
+    acts.innerHTML = `<button class="btn" id="srvBtn">${ICON.server}<span class="lbl" id="srvName"></span></button>`
+        + (ME.guest ? "" : `<button class="btn ${seenNow.has(key) ? "on" : ""}" id="pSeen">${ICON.tick}<span class="lbl">${seenNow.has(key) ? "Watched" : "Mark watched"}</span></button>`)
+        + (nextEp ? `<button class="btn" id="pNext">${ICON.next}<span class="lbl">Next</span></button>` : "");
+    const frame = $(".frame", root);
+    const st = {
+        t: startT, d: 0, ended: false, lastSent: 0, sentT: -1, events: false,
+        flush(final) {
+            if (ME.guest || !st.events) return;
+            if (Math.abs(st.t - st.sentT) < 5 && !st.ended) return;
+            const body = { type, id, s, e, t: Math.max(0, Math.min(st.t, 86400)), d: Math.max(0, Math.min(st.d, 86400)), ended: st.ended };
+            st.sentT = st.t; st.lastSent = Date.now();
+            if (final && navigator.sendBeacon) navigator.sendBeacon("/api/progress", new Blob([JSON.stringify(body)], { type: "application/json" }));
+            else api("/api/progress", body).then((r) => { if (r.done) markSeenUI(true); }).catch(() => {});
+        },
+    };
+    player = st;
+    const markSeenUI = (on) => { const b = $("#pSeen"); if (b) { b.classList.toggle("on", on); $(".lbl", b).textContent = on ? "Watched" : "Mark watched"; } seenNow[on ? "add" : "delete"](key); };
+    // Opening a title puts it in history right away (the players that report nothing still leave a place to come back to).
+    if (!ME.guest) api("/api/progress", { type, id, s, e, t: startT, d: 0, ended: false }).catch(() => {});
+    let iframe;
+    const load = () => {
+        $("#srvName").textContent = prov.name;
+        const popups = store.get("blockPopups", false);
+        frame.innerHTML = "";
+        iframe = document.createElement("iframe");
+        iframe.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture";
+        iframe.allowFullscreen = true;
+        iframe.referrerPolicy = "origin";
+        if (popups) iframe.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock allow-pointer-lock");
+        iframe.src = buildUrl(prov, m, s, e, st.t > 30 ? st.t : 0);
+        frame.append(iframe);
+        st.events = false;
+    };
+    st.onMsg = (ev) => {
+        if (!iframe || ev.source !== iframe.contentWindow) return;
+        const r = readEvent(ev.data);
+        if (!r) return;
+        st.events = true;
+        if (r.t) st.t = r.t;
+        if (r.d) st.d = r.d;
+        if (r.ended || (st.d && st.t / st.d > 0.985)) { if (!st.ended) { st.ended = true; st.flush(); if (nextEp) upNext(); } return; }
+        if (r.ev === "pause" || Date.now() - st.lastSent > 15000) st.flush();
+    };
+    addEventListener("message", st.onMsg);
+    st.timer = setInterval(() => st.flush(), 30000);
+    st.onKey = (ev) => { if (ev.key === "Escape" && !$(".sheet", root)) leave(); };
+    addEventListener("keydown", st.onKey);
+    addEventListener("pagehide", () => player && player.flush(true), { once: true });
+    $("#srvBtn").onclick = () => {
+        const open = $(".sheet", root);
+        if (open) return open.remove();
+        const sheet = document.createElement("div");
+        sheet.className = "sheet";
+        sheet.innerHTML = `<h4>Servers</h4>` + list.map((p) => `<button class="prov" data-id="${esc(p.id)}" aria-pressed="${p.id === prov.id}"><span class="dot ${p.health ? (p.health.ok ? "ok" : "down") : ""}"></span>${esc(p.name)}<small>${p.events ? "keeps your place" : ""}</small></button>`).join("")
+            + `<label><input type="checkbox" id="popChk" ${store.get("blockPopups", false) ? "checked" : ""}> Block pop-ups and redirects</label>`
+            + `<p>If a server shows an error or a black screen, try the next one. Blocking pop-ups sandboxes the player; most servers refuse to play that way.</p>`;
+        $(".ptop", root).after(sheet);
+        sheet.addEventListener("click", (ev) => {
+            const b = ev.target.closest("button.prov"); if (!b) return;
+            prov = list.find((p) => p.id === b.dataset.id); store.set("provider", prov.id); sheet.remove(); load();
+        });
+        $("#popChk", sheet).onchange = (ev) => { store.set("blockPopups", ev.target.checked); load(); };
+        $("button.prov[aria-pressed=true]", sheet)?.focus();
+    };
+    $("#pSeen")?.addEventListener("click", async () => {
+        const on = !seenNow.has(key);
+        try { await api("/api/seen", { type, id, s, e, on }); markSeenUI(on); } catch (err) { alert(err.message); }
+    });
+    const goNext = async () => {
+        if (!ME.guest && !seenNow.has(key)) { try { await api("/api/seen", { type, id, s, e, on: true }); } catch {} }
+        go(watchUrl(m, nextEp.s, nextEp.e), true);
+    };
+    $("#pNext")?.addEventListener("click", goNext);
+    function upNext() {
+        if ($(".toast", root)) return;
+        let n = 10;
+        const t = document.createElement("div");
+        t.className = "toast";
+        t.innerHTML = `<span>Up next: <b>${epCode(nextEp.s, nextEp.e)}</b> in <b id="cd">${n}</b></span><button class="btn small primary" id="nowBtn">Play now</button><button class="btn small" id="stayBtn">Stay</button>`;
+        frame.append(t);
+        const timer = setInterval(() => { n--; const cd = $("#cd", t); if (cd) cd.textContent = n; if (n <= 0) { clearInterval(timer); goNext(); } }, 1000);
+        $("#nowBtn", t).onclick = () => { clearInterval(timer); goNext(); };
+        $("#stayBtn", t).onclick = () => { clearInterval(timer); t.remove(); };
+    }
+    load();
+}
+function leave() {
+    const m = location.pathname.match(/^\/watch\/(movie|series)\/(tt\d+)(?:\/(\d+))?/);
+    if (history.length > 1 && document.referrer !== "" || history.state) history.back();
+    else go(m ? `/${m[1]}/${m[2]}${m[3] ? "?s=" + m[3] : ""}` : "/", true);
+}
+
+// ---------- start ----------
+(async () => {
+    try { ME = await api("/api/me"); } catch {}
+    if (ME.guest) $$('nav#tabs a[data-tab="calendar"], nav#tabs a[data-tab="library"]').forEach((a) => a.hidden = true);
+    route();
+})();
+</script>
+</body>
+</html>

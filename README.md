@@ -1,0 +1,90 @@
+<img src="web/icon.svg" width="64" height="64" alt="">
+
+# west.spherein.space
+
+A movie and TV show aggregator for a phone or TV browser, the western sibling of
+[anime](https://anime.spherein.space) and [manga](https://manga.spherein.space). Works the same way:
+one standard-library Python server, the shared warm look, behind the sphere-auth gateway.
+
+```
+browser ─► (Cloudflare ─► cloudflared ─► sphere-auth :8700) ─► WestViewer 127.0.0.1:8870
+                                                              ├ Cinemeta (Stremio's public metadata: catalogs, search, episodes)
+                                                              ├ TVmaze public schedule (what aired today)
+                                                              └ list.json / progress.json (your list and history, shared by every device)
+browser ─► embed players (VidLink, VidSrc, 2Embed, VidFast, …) in an iframe, by IMDb or TMDB id
+```
+
+## What it does
+
+- **Home**: a rotating hero of popular films, **Continue watching** (resume a film or episode, or the
+  next unwatched aired episode, with an "N new" badge for episodes from the last week), **New on TV**
+  (episodes of well-known shows that aired today and yesterday on US TV and streaming, from TVmaze),
+  then popular, new and top rated movies and series.
+- **Browse**: movies or series; popular, top rated or new (by year); filtered by genre; endless scroll.
+- **Search**: movies and series by title (cast names on a title page search too).
+- **/movie/&lt;imdb id&gt;**, **/series/&lt;imdb id&gt;?s=N**: backdrop, logo, details, cast, trailer
+  (YouTube), My list, Mark watched; for a series every season and episode with air dates, a watched tick
+  per episode (marking one can mark every earlier one too), and the main button set to Resume / Watch
+  the next episode / All caught up. More like this from the same genre.
+- **Player** (`/watch/movie/<id>`, `/watch/series/<id>/<season>/<episode>?t=seconds&p=<server>`):
+  the chosen embed player full screen, a **server switcher** (green/red dot = whether it answered from
+  this PC lately), Mark watched, Next episode. Players that report their position (VidLink, VidFast,
+  Videasy: `postMessage` events) keep your place and count past 90% (or the end) as watched, and offer
+  the next episode with a 10-second countdown. The last server you picked is remembered on that device.
+- **Calendar**: episodes of the series on your list or in your history, two weeks back to six ahead.
+- **My list** (`/library?s=list|history`).
+- **TV mode**: the shared `web/tv.js` (a copy of AnimeViewer's master). A cross-origin player can't be
+  driven by tv.js once it has focus; the TV browser's own Back still leaves it.
+
+## Players
+
+The embed players live in `DEFAULT_PROVIDERS` in `server.py`. They change domains and break often, so
+`%LOCALAPPDATA%\WestViewer\providers.json` replaces the list without touching code (re-read on change):
+
+```json
+{ "providers": [
+  { "id": "vidlink", "name": "VidLink", "needs": "tmdb", "events": true,
+    "movie": "https://vidlink.pro/movie/{tmdb}?primaryColor={color}&startAt={t}",
+    "tv": "https://vidlink.pro/tv/{tmdb}/{s}/{e}?primaryColor={color}&startAt={t}" },
+  { "id": "old", "name": "Old one", "movie": "https://…", "tv": "https://…", "off": true }
+] }
+```
+
+Placeholders: `{imdb}` `{tmdb}` `{s}` `{e}` `{t}` (seconds to start at; `startAt=0`/`progress=0` is
+dropped) `{color}`. Both templates must be https. Every 3 hours the server loads each player for a
+well-known film and logs `[players] id:ok …`; that only orders the list and colours the dot (the
+viewer's own network loads the player, and some names don't resolve on this PC but do elsewhere).
+
+Tested from this PC on 2026-12-07: **VidLink** plays and reports progress; **VidSrc** (vidsrc.to →
+vidsrc.sh) plays; 2Embed loads slowly; VidFast, VidSrc.cc and MultiEmbed refused the connection here and
+Videasy's name didn't resolve here (they may work on another network); VidSrc.su found no servers.
+
+**Pop-ups:** the embed players carry ads. "Block pop-ups and redirects" in the server menu sandboxes the
+iframe (no pop-ups, no top navigation), but nearly every player detects the sandbox and refuses to play,
+so it is off by default. A content blocker in the browser (uBlock Origin, or a DNS blocker) is the
+practical defence.
+
+## Running
+
+| | |
+| --- | --- |
+| Public | https://west.spherein.space behind the sphere-auth gateway (`enforce`); the site also checks the gateway's `X-Sphere-Auth` header itself (owner GitHub ids from sphere-auth's `allowedGithubIds` and NewsMap's `ADMIN_GITHUB_IDS`). A guest link can browse and watch but sees no list or history and cannot change them |
+| Service | scheduled task **SphereWest** (`scripts/install.ps1`): pythonw runs `server.py --port 8870` at logon and every 5 minutes if it is not running, and again a minute after a crash |
+| Tunnel | `node scripts/tunnel-add.mjs add` / `remove` (one ingress rule + DNS record; every other hostname is probed before and after, and the ingress is restored if any got worse) |
+| Status | `west` entry in Nova's `config.json` `services` (status.spherein.space, Nova's repair loop) |
+
+Restart: stop the pythonw process running this `server.py`, then `schtasks /Run /TN SphereWest`.
+
+Python 3.10+, standard library only:
+
+```
+python server.py                            # http://127.0.0.1:8870, for https://west.spherein.space
+python server.py --port 8871 --no-checks    # a test copy (set WESTVIEWER_DATA to keep its list apart)
+```
+
+- Loopback requests without `Cf-*` headers need no sign-in (for tests on this PC).
+- State lives in `%LOCALAPPDATA%\WestViewer\` (`list.json`, `progress.json`, `providers.json`,
+  `server.log`); `WESTVIEWER_DATA` overrides that folder.
+- The app page's CSP allows its inline script by hash (worked out from `index.html` on every change) and
+  frames from any https origin (the players and YouTube). Nothing is relayed through the server: posters
+  and backdrops load from metahub / TVmaze directly.
