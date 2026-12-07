@@ -81,10 +81,16 @@ Tested from this PC on 2026-12-07: **VidLink** plays and reports progress; **Vid
 vidsrc.sh) plays; 2Embed loads slowly; VidFast, VidSrc.cc and MultiEmbed refused the connection here and
 Videasy's name didn't resolve here (they may work on another network); VidSrc.su found no servers.
 
-**Pop-ups:** the embed players carry ads. "Block pop-ups and redirects" in the server menu sandboxes the
-iframe (no pop-ups, no top navigation), but nearly every player detects the sandbox and refuses to play,
-so it is off by default. A content blocker in the browser (uBlock Origin, or a DNS blocker) is the
-practical defence.
+**Pop-ups:** the embed players carry ads, so every player (and sports feed) is sandboxed by default (no
+pop-ups, no top navigation) and gets no Referer. Many players detect the sandbox and refuse to play: the
+server menu can let one player (or one feed site) out on its own ("Let ... play without it", kept in that
+browser), or turn "Block pop-ups and redirects" off altogether. For a player that never works sandboxed,
+add `"sandbox": false` to its entry in `providers.json`; `"referrer": "origin"` (or `strict-origin`,
+`strict-origin-when-cross-origin`) sends a Referer to one that insists on it. A content blocker in the
+browser (uBlock Origin, or a DNS blocker) is still the practical defence.
+
+A player's "ended" message only marks an episode watched (and starts the next one) within 3 minutes of
+the end or past 90%; an ad or a broken stream saying "ended" earlier is ignored.
 
 ## Running
 
@@ -104,9 +110,14 @@ python server.py                            # http://127.0.0.1:8870, for https:/
 python server.py --port 8871 --no-checks    # a test copy (set WESTVIEWER_DATA to keep its list apart)
 ```
 
-- Loopback requests without `Cf-*` headers need no sign-in (for tests on this PC).
+- Requests from loopback with `Host: 127.0.0.1:<port>` (or `localhost:<port>`) and none of the headers
+  Cloudflare or the gateway add (`Cf-*`, `X-Forwarded-*`, `X-Sphere-Auth`) need no sign-in (for tests on
+  this PC). A GET/HEAD with a body, or any chunked request, is refused with 400 and the connection closed.
 - State lives in `%LOCALAPPDATA%\WestViewer\` (`list.json`, `progress.json`, `providers.json`,
-  `server.log`); `WESTVIEWER_DATA` overrides that folder.
+  `server.log`, rotated past 2 MB); `WESTVIEWER_DATA` overrides that folder. A state file that does not
+  parse at start is kept as `<name>.bad-<time>` and logged.
+- The Fire TV app's signing key (`firetv-sign.keystore`) and its password (`firetv-sign.pass`) are in
+  that folder too, never in the repository; `firetv/build.sh` signs with them.
 - The app page's CSP allows its inline script by hash (worked out from `index.html` on every change) and
   frames from any https origin (the players and YouTube). Nothing is relayed through the server: posters
   and backdrops load from metahub / TVmaze directly.

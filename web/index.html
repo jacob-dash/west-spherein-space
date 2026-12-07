@@ -606,7 +606,7 @@ function heroFrom(items, tok) {
         const it = items[i];
         hero.innerHTML = `<img class="hbg" src="${esc(it.bg.replace("/medium/", "/large/"))}" alt=""><div class="hin pad">`
             + (it.logo ? `<img class="hlogo" src="${esc(it.logo)}" alt="${esc(it.name)}">` : `<h1>${esc(it.name)}</h1>`)
-            + `<p class="hmeta">${[it.year, it.rating ? `<span class="star">★</span> ${esc(it.rating)}` : "", (it.genres || []).slice(0, 3).join(", ")].filter(Boolean).map((x) => `<span>${x}</span>`).join("")}</p>`
+            + `<p class="hmeta">${[esc(it.year || ""), it.rating ? `<span class="star">★</span> ${esc(it.rating)}` : "", esc((it.genres || []).slice(0, 3).join(", "))].filter(Boolean).map((x) => `<span>${x}</span>`).join("")}</p>`
             + `<p class="htext">${esc(it.text || "")}</p><div class="hbtns"><a class="btn primary" data-tv-autofocus href="${watchUrl(it)}">${ICON.play}Play</a>`
             + `<a class="btn ghost" href="/${it.type}/${it.id}">Details</a></div></div>`
             + `<div class="dots" data-tv-skip>${items.map((_, k) => `<button aria-label="Show ${k + 1}" aria-pressed="${k === i}" data-k="${k}"></button>`).join("")}</div>`;
@@ -718,7 +718,7 @@ async function titleView(tok, type, id, q) {
         m.country && `<div><b>Country</b>${esc(m.country)}</div>`,
         m.awards && `<div><b>Awards</b>${esc(m.awards)}</div>`,
     ].filter(Boolean).join("");
-    const metaBits = [m.year, m.runtime, m.rating ? `<span class="star">★</span> ${esc(m.rating)}` : "", (m.genres || []).join(", "), m.status && type === "series" ? m.status : ""].filter(Boolean);
+    const metaBits = [esc(m.year || ""), esc(m.runtime || ""), m.rating ? `<span class="star">★</span> ${esc(m.rating)}` : "", esc((m.genres || []).join(", ")), m.status && type === "series" ? esc(m.status) : ""].filter(Boolean);
     s.innerHTML = `<div class="hero title">${m.bg ? `<img class="hbg" src="${esc(m.bg.replace("/medium/", "/large/"))}" alt="">` : ""}<div class="hin pad">`
         + (m.logo ? `<img class="hlogo" src="${esc(m.logo)}" alt="${esc(m.name)}">` : `<h1>${esc(m.name)}</h1>`)
         + `<p class="hmeta">${metaBits.map((x) => `<span>${x}</span>`).join("")}</p><p class="htext">${esc(m.text)}</p>`
@@ -923,14 +923,15 @@ async function sportsWatch(tok, id, q) {
         $("#pScore").innerHTML = scoreHTML(e.score);
     };
     const frame = $(".frame", root);
+    const feedSite = () => { try { return "site:" + new URL(e.feeds[feed].iframe).hostname; } catch { return "site:"; } };
     const load = () => {
         head();
         frame.innerHTML = "";
         const f = document.createElement("iframe");
         f.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture";
         f.allowFullscreen = true;
-        f.referrerPolicy = "origin";
-        if (store.get("blockPopups", false)) f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock");
+        f.referrerPolicy = "no-referrer";
+        if (sandboxFor(feedSite())) f.setAttribute("sandbox", SANDBOX);
         f.src = e.feeds[feed].iframe;
         frame.append(f);
     };
@@ -941,7 +942,7 @@ async function sportsWatch(tok, id, q) {
         const sheet = document.createElement("div");
         sheet.className = "sheet";
         sheet.innerHTML = `<h4>Feeds</h4>` + e.feeds.map((x, k) => `<button class="prov" data-k="${k}" aria-pressed="${k === feed}">${esc(x.name)}</button>`).join("")
-            + `<label><input type="checkbox" id="popChk" ${store.get("blockPopups", false) ? "checked" : ""}> Block pop-ups and redirects</label>`
+            + sandboxChecks(feedSite(), "this feed's site")
             + `<p>If the stream stalls, reload it here or pick another feed. Games usually open about 30 minutes before the start.</p>`
             + `<button class="prov" id="reload">↻ Reload stream</button>`;
         $(".ptop", root).after(sheet);
@@ -950,7 +951,7 @@ async function sportsWatch(tok, id, q) {
             if (b.id !== "reload") { feed = +b.dataset.k; history.replaceState(history.state, "", `/sports/watch/${id}${feed ? "?f=" + feed : ""}`); }
             sheet.remove(); load();
         });
-        $("#popChk", sheet).onchange = (ev) => { store.set("blockPopups", ev.target.checked); load(); };
+        wireSandboxChecks(sheet, feedSite(), load);
     };
     load();
     if (TV_APP) tvc = tvControls(root, {
@@ -1108,6 +1109,28 @@ function buildUrl(p, m, s, e, t) {
     return tpl.replace(/\{(\w+)\}/g, (_, k) => ({ imdb: m.id, tmdb: m.tmdb ?? "", s, e, t: Math.max(0, Math.floor(t || 0)), color: "d97757" })[k] ?? "")
         .replace(/([?&])(startAt|progress)=0(&|$)/, (all, a, _k, c) => c ? a : "");
 }
+// A player's "ended" counts only near the end of what it is playing (within 3 minutes, or past 90%):
+// an ad, a trailer or a stream that broke off also says "ended", and that must not mark it watched or skip ahead.
+const nearEnd = (t, d) => d > 0 && t > 0 && (d - t <= 180 || t / d >= 0.9);
+// Players are sandboxed: no pop-ups, no taking the page somewhere else. One that refuses to play that way
+// can be let out on its own (store "unsandboxed": provider ids, or "site:<host>" for sports feeds).
+const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock";
+const sandboxOn = () => store.get("sandboxPlayers", store.get("blockPopups", true)) !== false;
+const unsandboxed = () => { const v = store.get("unsandboxed", []); return Array.isArray(v) ? v : []; };
+const sandboxFor = (key) => sandboxOn() && !unsandboxed().includes(key);
+function sandboxChecks(key, label) {
+    return `<label><input type="checkbox" id="popChk" ${sandboxOn() ? "checked" : ""}> Block pop-ups and redirects</label>`
+        + (sandboxOn() ? `<label><input type="checkbox" id="popOne" ${unsandboxed().includes(key) ? "checked" : ""}> Let ${label} play without it</label>` : "");
+}
+function wireSandboxChecks(sheet, key, reload) {
+    $("#popChk", sheet).onchange = (ev) => { store.set("sandboxPlayers", ev.target.checked); reload(); };
+    const one = $("#popOne", sheet);
+    if (one) one.onchange = (ev) => {
+        const rest = unsandboxed().filter((k) => k !== key);
+        store.set("unsandboxed", ev.target.checked ? [...rest, key].slice(-40) : rest);
+        reload();
+    };
+}
 function readEvent(data) {
     // VidLink / VidFast: {type: "PLAYER_EVENT", data: {event, currentTime, duration}}; Videasy: JSON string {timestamp, duration, progress}.
     if (typeof data === "string") { try { data = JSON.parse(data); } catch { return null; } }
@@ -1163,13 +1186,12 @@ async function watchView(tok, type, id, s, e, q) {
     let iframe;
     const load = () => {
         $("#srvName").textContent = prov.name;
-        const popups = store.get("blockPopups", false);
         frame.innerHTML = "";
         iframe = document.createElement("iframe");
         iframe.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture";
         iframe.allowFullscreen = true;
-        iframe.referrerPolicy = "origin";
-        if (popups) iframe.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock allow-pointer-lock");
+        iframe.referrerPolicy = prov.referrer || "no-referrer";
+        if (prov.sandbox !== false && sandboxFor(prov.id)) iframe.setAttribute("sandbox", SANDBOX + " allow-pointer-lock");
         iframe.src = buildUrl(prov, m, s, e, st.t > 30 ? st.t : 0);
         frame.append(iframe);
         st.events = false;
@@ -1182,7 +1204,7 @@ async function watchView(tok, type, id, s, e, q) {
         st.events = true;
         if (r.t) st.t = r.t;
         if (r.d) st.d = r.d;
-        if (r.ended || (st.d && st.t / st.d > 0.985)) { if (!st.ended) { st.ended = true; st.flush(); if (nextEp) upNext(); } return; }
+        if ((r.ended && nearEnd(st.t, st.d)) || (st.d && st.t / st.d > 0.985)) { if (!st.ended) { st.ended = true; st.flush(); if (nextEp) upNext(); } return; }
         if (r.ev === "pause" || Date.now() - st.lastSent > 15000) st.flush();
     };
     addEventListener("message", st.onMsg);
@@ -1196,14 +1218,14 @@ async function watchView(tok, type, id, s, e, q) {
         const sheet = document.createElement("div");
         sheet.className = "sheet";
         sheet.innerHTML = `<h4>Servers</h4>` + list.map((p) => `<button class="prov" data-id="${esc(p.id)}" aria-pressed="${p.id === prov.id}"><span class="dot ${p.health ? (p.health.ok ? "ok" : "down") : ""}"></span>${esc(p.name)}<small>${p.events ? "keeps your place" : ""}</small></button>`).join("")
-            + `<label><input type="checkbox" id="popChk" ${store.get("blockPopups", false) ? "checked" : ""}> Block pop-ups and redirects</label>`
-            + `<p>If a server shows an error or a black screen, try the next one. Blocking pop-ups sandboxes the player; most servers refuse to play that way.</p>`;
+            + (prov.sandbox === false ? "" : sandboxChecks(prov.id, esc(prov.name)))
+            + `<p>If a server shows an error or a black screen, try the next one. A server that will not play sandboxed can be let out of it here, on its own.</p>`;
         $(".ptop", root).after(sheet);
         sheet.addEventListener("click", (ev) => {
             const b = ev.target.closest("button.prov"); if (!b) return;
             prov = list.find((p) => p.id === b.dataset.id); store.set("provider", prov.id); sheet.remove(); load();
         });
-        $("#popChk", sheet).onchange = (ev) => { store.set("blockPopups", ev.target.checked); load(); };
+        wireSandboxChecks(sheet, prov.id, load);
         $("button.prov[aria-pressed=true]", sheet)?.focus();
     };
     $("#pSeen")?.addEventListener("click", async () => {
@@ -1244,7 +1266,7 @@ async function watchView(tok, type, id, s, e, q) {
                 return;
             }
             st.events = true; st.t = v.t; st.d = v.d;
-            if (v.ended || v.t / v.d > 0.985) { if (!st.ended) { st.ended = true; st.flush(); if (nextEp) upNext(); } return; }
+            if ((v.ended && nearEnd(v.t, v.d)) || v.t / v.d > 0.985) { if (!st.ended) { st.ended = true; st.flush(); if (nextEp) upNext(); } return; }
             if (Date.now() - st.lastSent > 15000) st.flush();
         },
     });

@@ -23,6 +23,8 @@ Python 3.10+, standard library only:  python server.py [--port 8870]
 import argparse
 import hashlib
 import base64
+import http.client
+import ipaddress
 import json
 import os
 import re
@@ -58,15 +60,52 @@ def _console(stream):
         return False
 
 
+class _RotatingLog:
+    """server.log, moved aside to server.log.1 whenever it passes 2 MB (at start and while running)."""
+    LIMIT = 2_000_000
+
+    def __init__(self, path):
+        self.path, self.lock = path, threading.RLock()
+        try:
+            if path.stat().st_size > self.LIMIT:
+                path.replace(path.with_suffix(".log.1"))
+        except OSError:
+            pass
+        self.f = open(path, "a", buffering=1, encoding="utf-8")
+
+    def write(self, text):
+        with self.lock:
+            n = self.f.write(text)
+            if "\n" in text:
+                try:
+                    if os.fstat(self.f.fileno()).st_size > self.LIMIT:
+                        self.f.close()   # Windows cannot rename a file that is open
+                        try:
+                            self.path.replace(self.path.with_suffix(".log.1"))
+                        except OSError:
+                            pass
+                        self.f = open(self.path, "a", buffering=1, encoding="utf-8")
+                except (OSError, ValueError):
+                    pass
+            return n
+
+    def flush(self):
+        with self.lock:
+            self.f.flush()
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        return self.f.fileno()
+
+    def __getattr__(self, name):
+        return getattr(self.f, name)
+
+
 # No console (pythonw, or started detached with output thrown away): keep a log, moved aside past 2 MB.
 if not (_console(sys.stdout) and _console(sys.stderr)):
-    _log = STATE / "server.log"
-    try:
-        if _log.stat().st_size > 2_000_000:
-            _log.replace(_log.with_suffix(".log.1"))
-    except OSError:
-        pass
-    sys.stdout = sys.stderr = open(_log, "a", buffering=1, encoding="utf-8")
+    sys.stdout = sys.stderr = _RotatingLog(STATE / "server.log")
 
 sys.path.insert(0, str(ROOT))
 from sphere_auth import identity as sphere_identity  # noqa: E402
@@ -116,18 +155,50 @@ API_UA = "WestViewer/1.0 (personal catalog)"
 BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 
 
-def fetch(url, timeout=20, headers=None):
-    """(status, body bytes). Network failures raise Upstream."""
+META_MAX = 8_000_000    # the largest answer read from a metadata source (a long series' episode list is ~1 MB)
+PROBE_MAX = 4096        # what a player health check reads
+
+
+class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to https on the same host; anything else comes back as the 3xx itself."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        a, b = urlsplit(req.full_url), urlsplit(newurl)
+        if b.scheme != "https" or (b.hostname or "").lower() != (a.hostname or "").lower():
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kw):
+        return None   # urllib then raises HTTPError for the 3xx
+
+
+same_host_opener = urllib.request.build_opener(_SameHostRedirect)
+no_redirect_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def fetch(url, timeout=20, headers=None, limit=META_MAX, follow=True, truncate=False):
+    """(status, body bytes), at most `limit` bytes (more raises Upstream, or is cut off with truncate=True).
+    Redirects are followed only to https on the same host (follow=False: never). Network failures raise Upstream."""
     req = urllib.request.Request(url, headers={"User-Agent": API_UA, "Accept": "application/json", **(headers or {})})
+
+    def read(r):
+        body = r.read(limit + 1)
+        if len(body) > limit:
+            if not truncate:
+                raise Upstream(f"{urlsplit(url).netloc}: answer too large")
+            body = body[:limit]
+        return body
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, r.read()
+        with (same_host_opener if follow else no_redirect_opener).open(req, timeout=timeout) as r:
+            return r.status, read(r)
     except urllib.error.HTTPError as e:
         try:
-            return e.code, e.read()
+            return e.code, read(e)
         finally:
             e.close()
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
         raise Upstream(f"{urlsplit(url).netloc}: {type(e).__name__}") from None
 
 
@@ -145,8 +216,10 @@ class TTLCache:
     """key -> value for a while. Requests for the same missing key at the same time wait for one answer.
     A value that cannot be fetched again is served stale for up to a day rather than failing."""
 
+    KEEP = 86400
+
     def __init__(self, size=2000):
-        self.size, self.data, self.lock, self.pending = size, {}, threading.Lock(), {}
+        self.size, self.data, self.lock, self.pending, self.swept = size, {}, threading.Lock(), {}, 0.0
 
     def get(self, key, seconds, make, force=False):
         if not force and (hit := self.fresh(key, seconds)):
@@ -176,6 +249,11 @@ class TTLCache:
 
     def put(self, key, value):
         with self.lock:
+            now = time.time()
+            if now - self.swept > 60:   # nothing is served past a day (the stale fallback), so older entries go
+                self.swept = now
+                for k in [k for k, v in self.data.items() if now - v[0] > self.KEEP]:
+                    del self.data[k]
             if len(self.data) >= self.size:   # the older half goes
                 for k in sorted(self.data, key=lambda k: self.data[k][0])[: self.size // 2]:
                     del self.data[k]
@@ -218,12 +296,7 @@ class Store:
 
     def __init__(self, name):
         self.file, self.lock = STATE / name, threading.Lock()
-        try:
-            self.data = json.loads(self.file.read_text("utf-8"))
-            if not isinstance(self.data, dict):
-                self.data = {}
-        except (OSError, ValueError):
-            self.data = {}
+        self.data = load_json_dict(self.file)
 
     def snapshot(self):
         with self.lock:
@@ -232,13 +305,47 @@ class Store:
     def change(self, fn):
         with self.lock:
             result = fn(self.data)
-            tmp = self.file.with_suffix(".tmp")
             try:
-                tmp.write_text(json.dumps(self.data, separators=(",", ":")), "utf-8")
-                tmp.replace(self.file)
+                save_json(self.file, self.data)
             except OSError as e:
                 log(f"[files] cannot save {self.file.name}: {type(e).__name__}")
             return result
+
+
+def load_json_dict(file):
+    """The dict saved in `file`, or {} when there is none. A file that does not parse is kept aside
+    (<name>.bad-<time>) and logged, so starting empty never overwrites what was in it."""
+    try:
+        raw = file.read_bytes()
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        log(f"[files] cannot read {file.name}: {type(e).__name__}; starting empty")
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+        if isinstance(data, dict):
+            return data
+        problem = "not a JSON object"
+    except ValueError:
+        problem = "not valid JSON"
+    bad = file.with_name(f"{file.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
+    try:
+        file.replace(bad)
+        log(f"[files] {file.name} was {problem}: kept as {bad.name}, starting empty")
+    except OSError as e:
+        log(f"[files] {file.name} was {problem} and could not be kept aside ({type(e).__name__}); starting empty")
+    return {}
+
+
+def save_json(file, data):
+    """Written whole to a temp file, flushed to disk, then swapped in."""
+    tmp = file.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, separators=(",", ":")))
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.replace(file)
 
 
 # ------------------------------------------------------------- sign-in ----
@@ -268,10 +375,12 @@ def allowed_ids():
     return {i for i in ids if i.isdigit()}
 
 
-def sphere_user(token, host):
+def sphere_user(token, hostname):
+    """The owner, when the gateway vouches for them on `hostname` (this site's own public name). Guest
+    links are turned away here (the gateway does not offer them for this site either)."""
     if not token:
         return None
-    p = sphere_identity(token, host)
+    p = sphere_identity(token, None, expect_host=hostname)
     if not p or str(p.get("sub")) not in allowed_ids():
         return None
     amr = p.get("amr") if isinstance(p.get("amr"), list) else []
@@ -311,15 +420,33 @@ def card(m, kind):
     out = {"id": mid, "type": kind, "name": str(m.get("name") or "")[:200], "year": year_of(m), "poster": poster_of(m)}
     if m.get("imdbRating"):
         out["rating"] = str(m["imdbRating"])[:4]
-    if m.get("background"):
-        out["bg"] = m["background"]
-    if m.get("logo"):
-        out["logo"] = m["logo"]
+    if https_url(m.get("background")):
+        out["bg"] = https_url(m["background"])
+    if https_url(m.get("logo")):
+        out["logo"] = https_url(m["logo"])
     if m.get("description"):
         out["text"] = str(m["description"])[:400]
-    if m.get("genres") or m.get("genre"):
-        out["genres"] = list(m.get("genres") or m.get("genre"))[:4]
+    if genres := texts(m.get("genres") or m.get("genre"), 4, 40):
+        out["genres"] = genres
     return out if out["name"] else None
+
+
+def texts(value, count, length):
+    """A short list of short strings from whatever a source sent (a list, or one string)."""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    return [str(v)[:length] for v in value if isinstance(v, (str, int, float)) and str(v).strip()][:count]
+
+
+def rating_number(value):
+    """An IMDb rating as a number ("N/A", empty and nonsense count as 0)."""
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return n if 0 <= n <= 10 else 0.0
 
 
 def cards(metas, kind):
@@ -346,7 +473,7 @@ def catalog(kind, which, genre="", skip=0):
     def run():
         items = cards(fetch_json(url).get("metas"), kind)
         if which == "top":   # Cinemeta's "imdbRating" catalog is only loosely ordered; each page is sorted here
-            items.sort(key=lambda c: -float(c.get("rating") or 0))
+            items.sort(key=lambda c: -rating_number(c.get("rating")))
         return items
     return cache.get(key, 6 * 3600, run)
 
@@ -382,20 +509,20 @@ def meta(kind, mid, force=False):
             raise Problem(404, "Not found")
         out = card({**m, "id": mid}, kind) or {"id": mid, "type": kind, "name": mid}
         out.update({
-            "text": str(m.get("description") or ""),
-            "released": m.get("released"),
-            "runtime": str(m.get("runtime") or ""),
-            "cast": list(m.get("cast") or [])[:12],
-            "director": list(m.get("director") or [])[:4],
-            "writer": list(m.get("writer") or [])[:4],
-            "country": str(m.get("country") or ""),
-            "awards": str(m.get("awards") or ""),
-            "status": str(m.get("status") or ""),
+            "text": str(m.get("description") or "")[:4000],
+            "released": str(m.get("released"))[:40] if m.get("released") else None,
+            "runtime": str(m.get("runtime") or "")[:40],
+            "cast": texts(m.get("cast"), 12, 80),
+            "director": texts(m.get("director"), 4, 80),
+            "writer": texts(m.get("writer"), 4, 80),
+            "country": str(m.get("country") or "")[:120],
+            "awards": str(m.get("awards") or "")[:300],
+            "status": str(m.get("status") or "")[:40],
             "tmdb": m.get("moviedb_id") if isinstance(m.get("moviedb_id"), int) else None,
             "trailers": [t["source"] for t in m.get("trailers") or [] if isinstance(t, dict) and re.fullmatch(r"[\w-]{6,20}", str(t.get("source")))][:3],
             "poster": poster_of({**m, "id": mid}, "large"),
-            "bg": m.get("background") or "",
-            "logo": m.get("logo") or "",
+            "bg": https_url(m.get("background")),
+            "logo": https_url(m.get("logo")),
         })
         if kind == "series":
             eps = []
@@ -405,7 +532,7 @@ def meta(kind, mid, force=False):
                     continue
                 eps.append({"s": s, "e": e, "name": str(v.get("name") or v.get("title") or f"Episode {e}")[:200],
                             "at": iso_ts(v.get("released") or v.get("firstAired")) if (v.get("released") or v.get("firstAired")) else None,
-                            "thumb": v.get("thumbnail") or "", "text": str(v.get("overview") or v.get("description") or "")[:600],
+                            "thumb": https_url(v.get("thumbnail")), "text": str(v.get("overview") or v.get("description") or "")[:600],
                             "rating": str(v.get("rating") or "") if v.get("rating") not in (0, "0", None) else ""})
             eps.sort(key=lambda x: (x["s"] == 0, x["s"], x["e"]))
             uniq, seen = [], set()
@@ -596,6 +723,10 @@ def sports(with_scores=True):
 # ------------------------------------------------------------- players ----
 # Placeholders: {imdb} {tmdb} {s} {e} {t} (seconds to start at) {color} (accent, hex without #).
 # "events": the player posts its position to the page (VidLink / VidFast / Videasy style).
+# Players are sandboxed (no pop-ups, no navigating the page away) and get no Referer by default.
+# "sandbox": false lets one that refuses to play sandboxed run without it; "referrer": "origin"
+# (or another policy below) is for one that wants to know which site embeds it.
+REFERRER_POLICIES = ("no-referrer", "origin", "strict-origin", "strict-origin-when-cross-origin")
 
 DEFAULT_PROVIDERS = [
     {"id": "vidlink", "name": "VidLink", "needs": "tmdb", "events": True,
@@ -635,7 +766,9 @@ def parse_providers(raw):
         if not all(str(p.get(k, "")).startswith("https://") for k in ("movie", "tv")):
             continue
         out.append({"id": p["id"], "name": str(p.get("name") or p["id"])[:40], "needs": "tmdb" if p.get("needs") == "tmdb" else "imdb",
-                    "events": bool(p.get("events")), "movie": p["movie"], "tv": p["tv"], "off": bool(p.get("off"))})
+                    "events": bool(p.get("events")), "movie": p["movie"], "tv": p["tv"], "off": bool(p.get("off")),
+                    **({"sandbox": False} if p.get("sandbox") is False else {}),
+                    **({"referrer": p["referrer"]} if p.get("referrer") in REFERRER_POLICIES else {})})
     if not out:
         raise ValueError("no usable providers")
     return out
@@ -658,8 +791,10 @@ def check_providers():
             url = p["movie"].format(imdb="tt1375666", tmdb=27205, s=1, e=1, t=0, color="d97757")
             started = time.monotonic()
             try:
-                status, body = fetch(url, timeout=12, headers={"User-Agent": BROWSER_UA, "Accept": "text/html"})
-                ok = status < 400 and len(body) > 600 and b"Redirecting..." not in body[:2000]
+                # Not followed, and only the start is read: a redirect counts as an answer (to wherever it points).
+                status, body = fetch(url, timeout=12, headers={"User-Agent": BROWSER_UA, "Accept": "text/html"},
+                                     limit=PROBE_MAX, follow=False, truncate=True)
+                ok = 300 <= status < 400 or (200 <= status < 300 and len(body) > 600 and b"Redirecting..." not in body[:2000])
             except Upstream:
                 ok = False
             provider_health[p["id"]] = {"ok": ok, "at": int(time.time()), "ms": int((time.monotonic() - started) * 1000)}
@@ -672,6 +807,7 @@ def check_providers():
 my_list = Store("list.json")        # id -> {type, name, poster, year, at}
 progress = Store("progress.json")   # id -> {type, name, poster, bg, s, e, t, d, at, seen: {"s:e"|"movie": ts}, hidden}
 DONE_AT = 0.9
+ENDED_WITHIN = 180
 
 
 def summary_of(m):
@@ -690,10 +826,11 @@ def set_listed(kind, mid, on):
 
 
 def record(kind, mid, s, e, t, d, ended):
-    """Where playback is; past 90% (or the end) it counts as watched."""
+    """Where playback is; past 90% (or "ended" within the last 3 minutes) it counts as watched.
+    A player saying "ended" anywhere else (an ad, a trailer, a broken stream) is not believed."""
     m = meta(kind, mid)
     key = "movie" if kind == "movie" else f"{s}:{e}"
-    done = bool(ended) or bool(d and t / d >= DONE_AT)
+    done = bool(d) and (t / d >= DONE_AT or (bool(ended) and d - t <= ENDED_WITHIN))
     def go(data):
         entry = data.get(mid) or {"seen": {}}
         entry.update(summary_of(m))
@@ -888,6 +1025,10 @@ class Server(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+# Headers that only a request through the tunnel carries (Cloudflare's, and the gateway's X-Forwarded-*).
+LOCAL_NEVER = ("Cf-Connecting-IP", "Cf-Ray", "Cf-Visitor", "X-Forwarded-For", "X-Forwarded-Host", "X-Sphere-Auth")
+
+
 def digits(value, longest=9):
     return isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= longest
 
@@ -935,14 +1076,36 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(304, b"", content_type, extra)
         return self.send(200, body, content_type, extra)
 
+    def local(self):
+        """Made on this PC itself, not through the tunnel. The gateway connects from loopback too, so what tells
+        them apart is the Host (the gateway always sends the public name) and the headers it and Cloudflare add."""
+        try:
+            loopback = ipaddress.ip_address(self.client_address[0]).is_loopback
+        except ValueError:
+            loopback = False
+        return (loopback and self.headers.get("Host", "").lower() in self.server.local_hosts
+                and not any(self.headers.get(h) for h in LOCAL_NEVER))
+
     def who(self):
         """The signed-in account; a request made on this PC itself (not through the tunnel) needs none."""
-        public = self.headers.get("Host", "").lower() == self.server.hostname
-        if not public and not self.headers.get("Cf-Connecting-IP") and not self.headers.get("Cf-Ray"):
+        if self.local():
             return {"login": "this PC", "local": True, "guest": False}
-        return sphere_user(self.headers.get("X-Sphere-Auth"), self.headers.get("Host"))
+        # The assertion must be for this site's own public name, whatever Host the request claims.
+        return sphere_user(self.headers.get("X-Sphere-Auth"), self.server.hostname)
+
+    def bad_framing(self):
+        """A body this server would not read (any on GET/HEAD, chunked anywhere, or two lengths) would otherwise
+        be taken for the next request on the connection: refuse it and hang up."""
+        lengths = self.headers.get_all("Content-Length") or []
+        if self.headers.get("Transfer-Encoding") is not None or len(lengths) > 1:
+            return True
+        return self.command != "POST" and bool(lengths) and lengths[0].strip() != "0"
 
     def do_GET(self):
+        self.body_read = False
+        if self.bad_framing():
+            self.close_connection = True
+            return self.send(400, "Bad request", extra={"Connection": "close"})
         try:
             self.handle_route()
         except Problem as e:
@@ -961,6 +1124,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(500, {"error": "Something went wrong. Try again."})
             except Exception:
                 self.close_connection = True
+        finally:
+            if self.command == "POST" and not self.body_read:   # its body is still on the connection
+                self.close_connection = True
 
     do_HEAD = do_GET
     do_POST = do_GET
@@ -973,8 +1139,10 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 <= length <= 4096:
             self.close_connection = True
             raise Problem(400, "Bad request")
+        raw = self.rfile.read(length)
+        self.body_read = len(raw) == length
         try:
-            data = json.loads(self.rfile.read(length) or b"{}")
+            data = json.loads(raw or b"{}")
         except ValueError:
             raise Problem(400, "Bad request") from None
         return data if isinstance(data, dict) else {}
@@ -1032,10 +1200,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/me":
             # The Fire TV app says in its user agent whether its player remote controls work there (WestTV/2):
             # note each app build the first time it connects, so the log shows what a TV can do.
-            tv = re.search(r"SphereTV/\S+(?: WestTV/\S+)?", self.headers.get("User-Agent", ""))
-            if tv and tv.group(0) not in TV_SEEN:
+            tv = re.search(r"SphereTV/\S{1,30}(?: WestTV/\S{1,30})?", self.headers.get("User-Agent", "")[:500])
+            if tv and tv.group(0) not in TV_SEEN and len(TV_SEEN) < 20:
+                name = CONTROL.sub("", tv.group(0))[:80]
                 TV_SEEN.add(tv.group(0))
-                log(f"[tv] app connected: {tv.group(0)}" + ("" if "WestTV/" in tv.group(0) else " (no player remote controls)"))
+                log(f"[tv] app connected: {name}" + ("" if "WestTV/" in name else " (no player remote controls)"))
             return self.json(200, {"local": bool(user.get("local")), "guest": guest})
         if path == "/api/catalog":
             kind, which, genre = one("type"), one("list") or "popular", one("genre")
@@ -1096,7 +1265,8 @@ def main():
     args = parser.parse_args()
     server = Server(("127.0.0.1", args.port), Handler)
     server.hostname = args.hostname.strip().lower().strip(".")
-    server.hosts = {server.hostname, f"127.0.0.1:{args.port}", f"localhost:{args.port}"}
+    server.local_hosts = {f"127.0.0.1:{args.port}", f"localhost:{args.port}"}
+    server.hosts = {server.hostname} | server.local_hosts
     threading.Thread(target=watch_for_stalls, name="stall-watch", daemon=True).start()
     if not args.no_checks:
         threading.Thread(target=check_providers, name="player-check", daemon=True).start()

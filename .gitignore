@@ -3,3 +3,5 @@ __pycache__/
 *.log
 firetv/build/
 *.idsig
+*.keystore
+*.jks
