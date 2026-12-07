@@ -19,15 +19,20 @@ javac -nowarn --release 8 -Xlint:-options -cp "$JAR;$LIBS" -d build/classes $(fi
 java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 22 --lib "$JAR" --output build/dex $(find build/classes -name "*.class") libs/*.jar
 (cd build/dex && "$BT/aapt" add ../base.apk classes.dex >/dev/null)
 "$BT/zipalign" -f 4 build/base.apk build/aligned.apk
-# The signing key stays beside the project: an update must be signed with the same key to install over the old app.
-# Its password is not: it lives in the WestViewer data folder (or WESTTV_KS_PASS_FILE), so the project folder alone
-# cannot sign an app that installs over this one.
+# The signing key and its password live in the WestViewer data folder (or WESTTV_KEYSTORE / WESTTV_KS_PASS_FILE),
+# never in the repository. An update must be signed with the same key to install over the old app, so keep them.
+# An older checkout's firetv/sign.keystore is still used (and copied to the data folder) if that is where the key is.
 PASS="${WESTTV_KS_PASS_FILE:-$LOCALAPPDATA/WestViewer/firetv-sign.pass}"
-if [ ! -f sign.keystore ]; then
+KS="${WESTTV_KEYSTORE:-$LOCALAPPDATA/WestViewer/firetv-sign.keystore}"
+if [ ! -f "$KS" ] && [ -f sign.keystore ]; then
+    mkdir -p "$(dirname "$KS")" && cp sign.keystore "$KS" || KS=sign.keystore
+fi
+if [ ! -f "$KS" ]; then
+    mkdir -p "$(dirname "$KS")"
     [ -f "$PASS" ] || head -c 18 /dev/urandom | base64 | tr -d '\n' > "$PASS"
-    keytool -genkeypair -keystore sign.keystore -storetype PKCS12 -storepass:file "$PASS" -alias westtv \
+    keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass:file "$PASS" -alias westtv \
         -keyalg RSA -keysize 2048 -validity 20000 -dname "CN=WestViewer TV"
 fi
 [ -f "$PASS" ] || { echo "No signing password in $PASS" >&2; exit 1; }
-"$BT/apksigner.bat" sign --ks sign.keystore --ks-pass "file:$PASS" --out WestTV.apk build/aligned.apk
+"$BT/apksigner.bat" sign --ks "$KS" --ks-pass "file:$PASS" --out WestTV.apk build/aligned.apk
 "$BT/apksigner.bat" verify WestTV.apk && ls -la WestTV.apk
