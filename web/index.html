@@ -303,6 +303,31 @@ html.tv .card .ct { font-size: 17px; }
 html.tv .hero .hin { padding-bottom: 36px; }
 html.tv .ep .et { font-size: 18px; }
 html.tv .ptop { min-height: 64px; }
+/* TV focus, in the app's colours instead of tv.js's white ring (its rules are !important, hence "html.tv body").
+   Pictures lift with the ring on the picture itself; buttons, tabs and chips fill with the accent. */
+html.tv:root { --tv-ring: var(--accent); --tv-glow: 0 0 0 3px var(--accent), 0 0 0 9px rgba(217,119,87,.2); }
+html.tv body :focus-visible, html.tv body .tv-focus { outline: 3px solid var(--accent) !important; outline-offset: 4px !important; box-shadow: 0 0 0 9px rgba(217,119,87,.16) !important; }
+html.tv .btn, html.tv nav#tabs a, html.tv .iconbtn, html.tv .seg button, html.tv .chips button, html.tv .srow, html.tv .sheet button.prov { transition: background-color .15s, color .15s, transform .15s, box-shadow .15s; }
+html.tv body .btn:focus-visible { outline: none !important; box-shadow: 0 10px 28px rgba(0,0,0,.45) !important; background: var(--accent); border-color: var(--accent); color: #fff; transform: scale(1.06); filter: none; }
+html.tv body nav#tabs a:focus-visible, html.tv body .iconbtn:focus-visible, html.tv body .seg button:focus-visible, html.tv body .chips button:focus-visible {
+    outline: none !important; box-shadow: none !important; background: var(--accent); border-color: var(--accent); color: #1b1a18; }
+html.tv body nav#tabs a:focus-visible svg { fill: none; }
+html.tv body nav#tabs a:focus-visible::before { display: none; }
+html.tv body .card:focus-visible, html.tv body .wide > a:focus-visible { outline: none !important; box-shadow: none !important; }
+html.tv .poster, html.tv .wide .shot { transition: transform .18s ease-out, box-shadow .18s ease-out; transform-origin: 50% 85%; }   /* grow up, clear of the title below */
+html.tv .card:focus-visible .poster, html.tv .wide > a:focus-visible .shot { transform: scale(1.05); box-shadow: var(--tv-glow), 0 18px 40px rgba(0,0,0,.6); }
+html.tv .card:focus-visible .ct { color: var(--accent); }
+html.tv body .eshot:focus-visible { outline: none !important; box-shadow: var(--tv-glow) !important; transform: scale(1.03); transition: transform .18s, box-shadow .18s; }
+html.tv .ep:focus-within .et { color: var(--accent); }
+html.tv body .srow:focus-visible { outline: none !important; box-shadow: none !important; background: var(--accent-soft); }
+html.tv body .srow:focus-visible b { color: var(--accent); }
+html.tv .srow { padding-left: 14px; padding-right: 14px; margin: 0 -14px; border-radius: 10px; }
+html.tv body .sheet button.prov:focus-visible { outline: none !important; box-shadow: inset 0 0 0 2px var(--accent) !important; background: var(--accent-soft); }
+html.tv body .toast .btn:focus-visible { transform: scale(1.04); }
+/* mouse-only controls a remote never reaches (data-tv-skip): rail arrows, hero dots, the remove ✕ on tiles */
+html.tv .arrows, html.tv .dots, html.tv .wide .x { display: none !important; }
+/* room in the rails for the lifted, ringed picture (they clip vertically) */
+html.tv .rail { margin: -22px 0 -16px; padding-top: 22px; padding-bottom: 26px; }
 /* The Fire TV app's remote controls over the player (tvControls): the picture gets the whole screen. */
 body.tvplay .ptop { display: none; }
 body.tvplay .sheet { top: 24px; z-index: 30; }
@@ -326,7 +351,7 @@ body.tvplay .toast { z-index: 30; bottom: 40px; }
 </head>
 <body>
 <header>
-    <a class="brand" href="/" aria-label="West home">
+    <a class="brand" href="/" aria-label="West home" data-tv-skip>
         <svg viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#2a2926"/><path d="M136 300a120 120 0 0 1 240 0z" fill="#d97757"/><rect x="104" y="324" width="304" height="26" rx="13" fill="#ece8e1"/><rect x="160" y="372" width="192" height="22" rx="11" fill="#ece8e1" opacity=".55"/><path d="M234 214l50 32-50 32z" fill="#2a2926"/></svg>
         <span>West</span>
     </a>
@@ -414,11 +439,11 @@ function wideHTML(it, href, title, sub, img, opts = {}) {
         + `${opts.tag ? `<span class="tag ${opts.tagClass || ""}">${esc(opts.tag)}</span>` : ""}`
         + `<div class="play"><i>${ICON.play}</i><div><b>${esc(title)}</b><small>${esc(sub)}</small></div></div>`
         + `${opts.pct ? `<div class="pbar"><i style="width:${Math.min(100, opts.pct)}%"></i></div>` : ""}</div></a>`
-        + `${opts.hide ? `<button class="x" data-hide="${esc(opts.hide)}" data-type="${esc(it.type)}" aria-label="Remove from Continue watching">${ICON.x}</button>` : ""}</div>`;
+        + `${opts.hide ? `<button class="x" data-tv-skip data-hide="${esc(opts.hide)}" data-type="${esc(it.type)}" aria-label="Remove from Continue watching">${ICON.x}</button>` : ""}</div>`;
 }
 function railHTML(id, title, inner, more) {
     return `<section class="sec" id="${id}"><h2 class="pad">${title}${more ? `<a class="more" href="${esc(more)}">See all</a>` : ""}`
-        + `<span class="arrows"><button data-dir="-1" aria-label="Back">${ICON.left}</button><button data-dir="1" aria-label="More">${ICON.right}</button></span></h2>`
+        + `<span class="arrows" data-tv-skip><button data-dir="-1" aria-label="Back">${ICON.left}</button><button data-dir="1" aria-label="More">${ICON.right}</button></span></h2>`
         + `<div class="rail">${inner}</div></section>`;
 }
 const skeletons = (n, cls) => Array.from({ length: n }, () => `<div class="skel ${cls}"></div>`).join("");
@@ -582,9 +607,9 @@ function heroFrom(items, tok) {
         hero.innerHTML = `<img class="hbg" src="${esc(it.bg.replace("/medium/", "/large/"))}" alt=""><div class="hin pad">`
             + (it.logo ? `<img class="hlogo" src="${esc(it.logo)}" alt="${esc(it.name)}">` : `<h1>${esc(it.name)}</h1>`)
             + `<p class="hmeta">${[it.year, it.rating ? `<span class="star">★</span> ${esc(it.rating)}` : "", (it.genres || []).slice(0, 3).join(", ")].filter(Boolean).map((x) => `<span>${x}</span>`).join("")}</p>`
-            + `<p class="htext">${esc(it.text || "")}</p><div class="hbtns"><a class="btn primary" href="${watchUrl(it)}">${ICON.play}Play</a>`
+            + `<p class="htext">${esc(it.text || "")}</p><div class="hbtns"><a class="btn primary" data-tv-autofocus href="${watchUrl(it)}">${ICON.play}Play</a>`
             + `<a class="btn ghost" href="/${it.type}/${it.id}">Details</a></div></div>`
-            + `<div class="dots">${items.map((_, k) => `<button aria-label="Show ${k + 1}" aria-pressed="${k === i}" data-k="${k}"></button>`).join("")}</div>`;
+            + `<div class="dots" data-tv-skip>${items.map((_, k) => `<button aria-label="Show ${k + 1}" aria-pressed="${k === i}" data-k="${k}"></button>`).join("")}</div>`;
         const logo = $(".hlogo", hero);
         if (logo) logo.addEventListener("error", () => logo.replaceWith(Object.assign(document.createElement("h1"), { textContent: it.name })));
         $$(".dots button", hero).forEach((b) => b.onclick = () => { i = +b.dataset.k; show(); restart(); });
@@ -697,7 +722,7 @@ async function titleView(tok, type, id, q) {
     s.innerHTML = `<div class="hero title">${m.bg ? `<img class="hbg" src="${esc(m.bg.replace("/medium/", "/large/"))}" alt="">` : ""}<div class="hin pad">`
         + (m.logo ? `<img class="hlogo" src="${esc(m.logo)}" alt="${esc(m.name)}">` : `<h1>${esc(m.name)}</h1>`)
         + `<p class="hmeta">${metaBits.map((x) => `<span>${x}</span>`).join("")}</p><p class="htext">${esc(m.text)}</p>`
-        + `<div class="hbtns">${playHref ? `<a class="btn primary" href="${esc(playHref)}">${ICON.play}${esc(playLabel)}</a>` : `<span class="btn" aria-disabled="true">${esc(playLabel)}</span>`}`
+        + `<div class="hbtns">${playHref ? `<a class="btn primary" data-tv-autofocus href="${esc(playHref)}">${ICON.play}${esc(playLabel)}</a>` : `<span class="btn" aria-disabled="true">${esc(playLabel)}</span>`}`
         + (ME.guest ? "" : `<button class="btn ghost ${st.listed ? "on" : ""}" id="listBtn">${st.listed ? ICON.tick + "On my list" : ICON.plus + "My list"}</button>`)
         + (type === "movie" && !ME.guest ? `<button class="btn ghost ${seen.has("movie") ? "on" : ""}" id="seenBtn">${ICON.tick}${seen.has("movie") ? "Watched" : "Mark watched"}</button>` : "")
         + (m.trailers?.length ? `<button class="btn ghost" id="trailerBtn">${ICON.film}Trailer</button>` : "")
