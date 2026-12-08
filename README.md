@@ -40,6 +40,15 @@ browser ─► embed players (VidLink, VidSrc, 2Embed, VidFast, …) in an ifram
   feed (with its alternative feeds in the Feeds menu), and the score in the top bar updates every 30 s.
   Home shows a "Live sports" row when something is on. The ppv.st player opens an ad tab on the first
   click or two before it plays. Tested 2026-12-07: NFL Network played at 1080p inside the page.
+  **Feed quality.** The video goes from ppv.st's CDN straight to the viewer, never through this server or
+  the tunnel. Each "HD" feed is one quality only (1080p60, about 10 Mbit/s, 6 MB every 5 s, with just 20 s
+  of playlist), so a device that falls behind cannot step down: it stalls and skips ahead. Its "SD" twin is
+  540p60 at about 1.5 Mbit/s. The feed quality last picked is kept per device (`sportsQ`), and a device
+  with 1 GB of memory or less starts on SD. Measured on a Fire TV Stick (AFTSSS, 1 GB): an HD segment took
+  5 to 6.5 s to fetch and unpack, the buffer sat at 0 to 3 s and playback stalled and skipped; SD held 9 to
+  18 s with no stall. In the TV app a watchdog reads the player's clock: an HD feed that stood still for 10 s
+  within two minutes (or stalled three times in five) is swapped for its SD twin, a player frozen for 20 s
+  is loaded again, and server.log gets a line a minute (`[tv] play ev=… q=hd|sd played=… stalled=… low=…`).
 - **Calendar**: episodes of the series on your list or in your history, two weeks back to six ahead.
 - **My list** (`/library?s=list|history`).
 - **TV mode**: the shared `web/tv.js` (a copy of AnimeViewer's master). A cross-origin player can't be
@@ -55,6 +64,11 @@ browser ─► embed players (VidLink, VidSrc, 2Embed, VidFast, …) in an ifram
   Menu opens Servers/Feeds, and Back exits. Volume goes to the Fire TV. Progress and resume work for every
   server this way, not just the ones that post events. The app adds `WestTV/2` to its user agent only
   when injection works; server.log notes each app build as it connects (`[tv] app connected: …`).
+  Since 1.3 play and pause go through the player's own API where it has one (JW Player, the sports feeds):
+  `play()` on its bare video element left it polling the playlist and never fetching a segment, so a game
+  started with OK never played. Games now start by themselves. 1.3 also reports the picture size, seconds
+  buffered and dropped frames, and with ADB debugging on, the WebView can be inspected
+  (`adb forward tcp:9556 localabstract:webview_devtools_remote_<pid>`, pid from `/proc/net/unix`).
   Streams can't be played by Android's own player instead. VidLink serves DASH, and the sports
   playlists refuse requests that don't come from the browser that loaded them (tested 2026-12-07).
 
