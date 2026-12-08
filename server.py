@@ -21,6 +21,7 @@ made on this PC itself, not through the tunnel, need no sign-in.
 Python 3.10+, standard library only:  python server.py [--port 8870]
 """
 import argparse
+import gzip
 import hashlib
 import base64
 import http.client
@@ -29,6 +30,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -174,8 +176,22 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None   # urllib then raises HTTPError for the 3xx
 
 
-same_host_opener = urllib.request.build_opener(_SameHostRedirect)
-no_redirect_opener = urllib.request.build_opener(_NoRedirect)
+class _SharedTLS(urllib.request.HTTPSHandler):
+    """One TLS context for every request to a source, made at the first one. urllib otherwise builds a new
+    one per request, which reads Windows' certificate store again each time (about 25 ms of CPU)."""
+
+    shared = None
+
+    def https_open(self, req):
+        if _SharedTLS.shared is None:
+            context = ssl.create_default_context()
+            context.set_alpn_protocols(["http/1.1"])
+            _SharedTLS.shared = context
+        return self.do_open(http.client.HTTPSConnection, req, context=_SharedTLS.shared)
+
+
+same_host_opener = urllib.request.build_opener(_SameHostRedirect, _SharedTLS)
+no_redirect_opener = urllib.request.build_opener(_NoRedirect, _SharedTLS)
 
 
 def fetch(url, timeout=20, headers=None, limit=META_MAX, follow=True, truncate=False):
@@ -723,8 +739,9 @@ def sports(with_scores=True):
 # ------------------------------------------------------------- players ----
 # Placeholders: {imdb} {tmdb} {s} {e} {t} (seconds to start at) {color} (accent, hex without #).
 # "events": the player posts its position to the page (VidLink / VidFast / Videasy style).
-# Players are sandboxed (no pop-ups, no navigating the page away) and get no Referer by default.
-# "sandbox": false lets one that refuses to play sandboxed run without it; "referrer": "origin"
+# Players get no Referer by default. Sandboxing them (no pop-ups, no navigating the page away) is a
+# per-browser switch in the page, off by default because most players refuse to play sandboxed.
+# "sandbox": false keeps one out of the sandbox even with that switch on; "referrer": "origin"
 # (or another policy below) is for one that wants to know which site embeds it.
 REFERRER_POLICIES = ("no-referrer", "origin", "strict-origin", "strict-origin-when-cross-origin")
 
@@ -984,20 +1001,42 @@ def message_page(title, text, link, label):
 
 APP_PATHS = re.compile(r"^/(?:search|browse|calendar|library|sports|sports/watch/\d{1,9}|(?:movie|series)/tt\d{1,10}|watch/(?:movie/tt\d{1,10}|series/tt\d{1,10}/\d{1,3}/\d{1,4}))?/?$")
 
+# Text answers (pages, scripts, JSON) go out gzipped to whoever accepts it: the tunnel carries a quarter of the bytes.
+GZIP_TYPES = ("text/", "application/json", "application/manifest+json", "image/svg+xml")
+GZIP_MIN = 1024   # below this the saving is not worth the header
+
+
+def gzip_ok(content_type):
+    return content_type.startswith(GZIP_TYPES)
+
+
+def accepts_gzip(headers):
+    for part in headers.get("Accept-Encoding", "").lower().split(","):
+        name, _, q = part.strip().partition(";")
+        if name.strip() in ("gzip", "x-gzip"):
+            return q.replace(" ", "") not in ("q=0", "q=0.0", "q=0.00", "q=0.000")
+    return False
+
+
+# Files are kept in memory with an ETag (and gzipped once, when that is smaller), and read again only when
+# they change on disk.
 _assets, _assets_lock = {}, threading.Lock()
 
 
 def asset(path):
+    """(body, etag, gzipped body or None) of a file, or None when it is missing."""
     found = _assets.get(path)
     if found is None:
         def parse(raw):
-            return raw, '"' + hashlib.blake2b(raw, digest_size=12).hexdigest() + '"'
+            packed = gzip.compress(raw, 9, mtime=0) if len(raw) >= GZIP_MIN else raw
+            return raw, '"' + hashlib.blake2b(raw, digest_size=12).hexdigest() + '"', packed if len(packed) < len(raw) else None
         with _assets_lock:
             found = _assets.setdefault(path, WatchedFile(path, parse))
     return found.get()
 
 
 TV_SEEN = set()
+TV_STAT = []   # when the last few "[tv] play" lines were logged (no more than 40 in ten minutes)
 _csp_memo = {}
 INLINE_SCRIPT = re.compile(rb"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.S | re.I)
 
@@ -1048,11 +1087,18 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def send(self, status, body=b"", content_type="text/plain; charset=utf-8", extra=None):
+    def send(self, status, body=b"", content_type="text/plain; charset=utf-8", extra=None, packed=None):
+        """`packed`: the body already gzipped (a file's, made once); other text is gzipped here as it goes out."""
         if isinstance(body, str):
             body = body.encode()
+        headers = {**HEADERS, "Content-Type": content_type, "Cache-Control": "no-store", **(extra or {})}
+        if status == 200 and len(body) >= GZIP_MIN and gzip_ok(content_type):
+            headers["Vary"] = "Accept-Encoding"
+            if accepts_gzip(self.headers):
+                body = packed if packed is not None else gzip.compress(body, 5, mtime=0)
+                headers["Content-Encoding"] = "gzip"
+        headers["Content-Length"] = str(len(body))
         self.send_response(status)
-        headers = {**HEADERS, "Content-Type": content_type, "Content-Length": str(len(body)), "Cache-Control": "no-store", **(extra or {})}
         if status == 304:
             del headers["Content-Type"], headers["Content-Length"]
         for key, value in headers.items():
@@ -1068,13 +1114,19 @@ class Handler(BaseHTTPRequestHandler):
         found = asset(path)
         if not found:
             return self.send(404, "Not found")
-        body, etag = found
+        body, etag, packed = found
+        if packed is None or not gzip_ok(content_type):
+            packed = None
+        elif accepts_gzip(self.headers):
+            etag = etag[:-1] + '-gz"'   # the gzipped copy is a different answer, so it gets its own strong ETag
         extra = {"Cache-Control": cache_control, "ETag": etag}
+        if packed is not None:
+            extra["Vary"] = "Accept-Encoding"
         if content_type.startswith("text/html"):
-            extra["Content-Security-Policy"] = app_csp(body, etag)
+            extra["Content-Security-Policy"] = app_csp(body, found[1])
         if etag in self.headers.get("If-None-Match", ""):
             return self.send(304, b"", content_type, extra)
-        return self.send(200, body, content_type, extra)
+        return self.send(200, body, content_type, extra, packed)
 
     def local(self):
         """Made on this PC itself, not through the tunnel. The gateway connects from loopback too, so what tells
@@ -1206,6 +1258,16 @@ class Handler(BaseHTTPRequestHandler):
                 TV_SEEN.add(tv.group(0))
                 log(f"[tv] app connected: {name}" + ("" if "WestTV/" in name else " (no player remote controls)"))
             return self.json(200, {"local": bool(user.get("local")), "guest": guest})
+        if path == "/api/tvstat":
+            # The Fire TV app's watchdog on a live feed (sportsWatch in index.html): seconds played and stalled since
+            # its last note, the lowest buffer, the picture size, frames dropped, and what it did about it.
+            now = time.time()
+            TV_STAT[:] = [t for t in TV_STAT if now - t < 600]
+            if len(TV_STAT) < 40:
+                TV_STAT.append(now)
+                keys = ("ev", "q", "played", "stalled", "stalls", "low", "size", "drop", "act")
+                log("[tv] play " + " ".join(f"{k}={v}" for k in keys if (v := re.sub(r"[^\w./-]", "", one(k))[:16])))
+            return self.json(200, {})
         if path == "/api/catalog":
             kind, which, genre = one("type"), one("list") or "popular", one("genre")
             if kind not in TYPES or which not in LISTS:

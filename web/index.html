@@ -917,15 +917,32 @@ async function sportsWatch(tok, id, q) {
     let e = r.events.find((x) => x.id === id);
     if (!e) { $(".frame", root).innerHTML = `<div class="msg">This event is over or no longer listed.</div>`; return; }
     document.title = `${e.name} · West`;
-    let feed = Math.min(+(q.get("f") || 0), e.feeds.length - 1);
+    // Feeds come in pairs: "HD | …" is 1080p60 at about 10 Mbit/s and nothing lower (the stream has one quality,
+    // so a device or connection that cannot keep up just stalls), "SD | …" is the same picture at 540p, about 1.5 Mbit/s.
+    // The quality last picked on this device is used for the next game too.
+    const isSD = (f) => /^SD\b/i.test(f.name) || /_540p$/.test(f.iframe);
+    const sdOf = (k) => {
+        const f = e.feeds[k];
+        if (!f || isSD(f)) return -1;
+        const i = e.feeds.findIndex((x) => x.iframe === f.iframe + "_540p");
+        return i >= 0 ? i : e.feeds.findIndex((x) => isSD(x) && x.name.replace(/^SD\b/i, "HD") === f.name);
+    };
+    let feed = Math.max(0, Math.min(+(q.get("f") || 0) || 0, e.feeds.length - 1));
+    // A device with 1 GB of memory or less (a Fire TV Stick) starts on SD: measured there, a 5-second HD segment
+    // takes 5 to 6.5 s to fetch and unpack, so HD runs dry, stalls and skips ahead.
+    const wantSD = () => store.get("sportsQ", navigator.deviceMemory <= 1 ? "sd" : "hd") === "sd";
+    if (!q.get("f") && wantSD() && sdOf(0) >= 0) feed = sdOf(0);
     const head = () => {
         $(".ptitle", root).innerHTML = `<b>${esc(e.name)}</b><small>${esc(e.icon)} ${esc(e.league || e.sport)} · ${esc(e.feeds[feed].name)}${e.live ? "" : " · " + esc(whenText(e))}</small>`;
         $("#pScore").innerHTML = scoreHTML(e.score);
     };
     const frame = $(".frame", root);
     const feedSite = () => { try { return "site:" + new URL(e.feeds[feed].iframe).hostname; } catch { return "site:"; } };
+    const setFeed = (k) => { feed = k; history.replaceState(history.state, "", `/sports/watch/${id}${feed ? "?f=" + feed : ""}`); };
     const load = () => {
         head();
+        watch.reset();
+        if (TV_APP) watch.arm();
         frame.innerHTML = "";
         const f = document.createElement("iframe");
         f.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture";
@@ -943,19 +960,68 @@ async function sportsWatch(tok, id, q) {
         sheet.className = "sheet";
         sheet.innerHTML = `<h4>Feeds</h4>` + e.feeds.map((x, k) => `<button class="prov" data-k="${k}" aria-pressed="${k === feed}">${esc(x.name)}</button>`).join("")
             + sandboxChecks(feedSite(), "this feed's site")
-            + `<p>If the stream stalls, reload it here or pick another feed. Games usually open about 30 minutes before the start.</p>`
+            + `<p>If the stream stalls, pick the SD feed (it needs a seventh of the data) or reload it here. Games usually open about 30 minutes before the start.</p>`
             + `<button class="prov" id="reload">↻ Reload stream</button>`;
         $(".ptop", root).after(sheet);
         sheet.addEventListener("click", (ev) => {
             const b = ev.target.closest("button.prov"); if (!b) return;
-            if (b.id !== "reload") { feed = +b.dataset.k; history.replaceState(history.state, "", `/sports/watch/${id}${feed ? "?f=" + feed : ""}`); }
+            if (b.id !== "reload") { setFeed(+b.dataset.k); store.set("sportsQ", isSD(e.feeds[feed]) ? "sd" : "hd"); }
             sheet.remove(); load();
         });
         wireSandboxChecks(sheet, feedSite(), load);
     };
+    // In the TV app the player reports its clock every second, so a feed that keeps stalling can be seen from here:
+    // an HD feed that stood still for 10 s within two minutes (or stalled three times in five) gives way to its SD
+    // twin, and a player frozen for 20 s is loaded again. What happened goes to server.log ("[tv] play …").
+    const watch = {
+        reset() { Object.assign(this, { last: null, going: false, run: 0, secs: [], stalls: [], played: 0, stalled: 0, count: 0, low: 99, sent: Date.now(), reloaded: this.reloaded || 0 }); },
+        report(act) {
+            const s = this.last || {};
+            if (!act && this.played + this.stalled < 5) return;
+            const p = new URLSearchParams({ ev: id, q: isSD(e.feeds[feed]) ? "sd" : "hd", played: Math.round(this.played), stalled: Math.round(this.stalled), stalls: this.count,
+                low: this.low === 99 ? "" : this.low.toFixed(1), size: s.w ? `${s.w}x${s.h}` : "", drop: s.frames ? `${s.drop}/${s.frames}` : "", act: act || "" });
+            fetch("/api/tvstat?" + p).catch(() => {});
+            Object.assign(this, { played: 0, stalled: 0, count: 0, low: 99, sent: Date.now() });
+        },
+        // A game starts by itself in the TV app: the player waits for a click, which a remote cannot give. With app
+        // 1.3 the player's own play() does it (status.api); a player that says nothing at all gets a tap.
+        arm() {
+            const until = this.kick = Date.now() + 30000;
+            const t = setInterval(() => {
+                if (tok !== navTok || this.kick !== until || Date.now() > until || this.going) return clearInterval(t);
+                if (!this.last && this.auto) tvSay("westtvtap:");
+            }, 6000);
+        },
+        status(st, cmd) {
+            const p = this.last, at = st.at;
+            this.last = st;
+            if (st.paused && st.api && at < (this.kick || 0) && !this.going && at - (this.asked || 0) > 3000) { this.asked = at; cmd("play"); }
+            if (!p || st.paused || p.paused) { this.run = 0; return; }
+            const dt = Math.min(3, (at - p.at) / 1000), moved = st.t - p.t;
+            if (!this.going) { if (moved > 0.3) this.going = true; else return; }   // not while it is still starting
+            if (st.frames && st.ahead < this.low) this.low = st.ahead;
+            if (moved < 0.3 * dt) {
+                if (!this.run) { this.count++; this.stalls.push(at); }
+                this.run += dt; this.stalled += dt; this.secs.push(at);
+            } else { this.run = 0; this.played += dt; }
+            this.secs = this.secs.filter((x) => at - x < 120000);
+            this.stalls = this.stalls.filter((x) => at - x < 300000);
+            const sd = sdOf(feed);
+            if (sd >= 0 && (this.secs.length >= 10 || this.stalls.length >= 3)) {
+                this.report("sd");
+                setFeed(sd); store.set("sportsQ", "sd");
+                this.auto = true; load();
+                tvc?.say(`SD feed<small>HD kept stalling here</small>`, 5000);
+            } else if (this.run >= 20 && at - this.reloaded > 60000) {
+                this.reloaded = at;
+                this.report("reload");
+                this.auto = true; load();
+            } else if (at - this.sent > 60000) this.report();
+        },
+    };
     load();
     if (TV_APP) tvc = tvControls(root, {
-        live: true, menuName: "Feeds",
+        live: true, menuName: "Feeds", onStatus: (st, cmd) => watch.status(st, cmd),
         title: () => e.name + (e.score && e.score.state !== "pre" ? `   ${e.score.away.abbr} ${e.score.away.score} – ${e.score.home.score} ${e.score.home.abbr}  ${e.score.detail || ""}` : ""),
         sub: () => `${e.league || e.sport} · ${e.feeds[feed].name}`,
         iframe: () => $("iframe", frame),
@@ -1037,7 +1103,8 @@ function tvControls(root, o) {
         const f = o.iframe();
         if (!f || ev.source !== f.contentWindow || !ev.data || ev.data.westtv !== "status") return;
         const d = ev.data, first = !status;
-        status = { t: +d.t || 0, d: +d.d || 0, paused: !!d.paused, waiting: !!d.waiting, ended: !!d.ended, at: Date.now() };
+        status = { t: +d.t || 0, d: +d.d || 0, paused: !!d.paused, waiting: !!d.waiting, ended: !!d.ended, at: Date.now(),
+                   w: +d.w || 0, h: +d.h || 0, ahead: +d.ahead || 0, drop: +d.drop || 0, frames: +d.frames || 0, api: !!d.api };   // app 1.3 on: picture size, seconds buffered, frames dropped
         if (first) { flashEl.hidden = true; show(); }
         if (!status.paused && userPaused) { userPaused = false; flashEl.hidden = true; }
         if (ui.classList.contains("show")) draw();
@@ -1059,10 +1126,14 @@ function tvControls(root, o) {
     // Players that wait for a click: say how to start them.
     const hintTimer = setTimeout(() => { if (!status && !gone) { flash(`Press OK to start<small>the video</small>`, true); show(true); } }, 6000);
     return {
+        say(html, ms) { flash(html, true); clearTimeout(flashTimer); flashTimer = setTimeout(() => { flashEl.hidden = true; }, ms || 3000); },
         key(k, rep) {
             if (k === "ok" || k === "playpause") {
                 if (rep) return;
-                if (!fresh()) { flashEl.hidden = true; tvSay("westtvtap:"); show(); return; }   // nothing playing yet: click the player
+                // Nothing playing yet: click the player, as a viewer would. That also covers a player that has its video
+                // element ready but has not started: play() on the bare element would leave it loading nothing, for ever
+                // (the sports player polled its playlist and never fetched a segment). App 1.3 calls the player's own play().
+                if (!fresh() || (status.paused && !status.t && !status.api)) { flashEl.hidden = true; tvSay("westtvtap:"); show(); return; }
                 if (status.paused) { cmd("play"); userPaused = false; status.paused = false; status.at = Date.now(); flash("▶"); show(); }
                 else { cmd("pause"); userPaused = true; status = { ...status, t: now(), paused: true, at: Date.now() }; flash("❚❚ Paused", true); show(true); }
                 return;
@@ -1112,10 +1183,11 @@ function buildUrl(p, m, s, e, t) {
 // A player's "ended" counts only near the end of what it is playing (within 3 minutes, or past 90%):
 // an ad, a trailer or a stream that broke off also says "ended", and that must not mark it watched or skip ahead.
 const nearEnd = (t, d) => d > 0 && t > 0 && (d - t <= 180 || t / d >= 0.9);
-// Players are sandboxed: no pop-ups, no taking the page somewhere else. One that refuses to play that way
+// Players can be sandboxed (no pop-ups, no taking the page somewhere else). It is off unless switched on:
+// most players detect the sandbox attribute and refuse to play. With it on, one that refuses
 // can be let out on its own (store "unsandboxed": provider ids, or "site:<host>" for sports feeds).
 const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock";
-const sandboxOn = () => store.get("sandboxPlayers", store.get("blockPopups", true)) !== false;
+const sandboxOn = () => store.get("sandboxPlayers", store.get("blockPopups", false)) === true;
 const unsandboxed = () => { const v = store.get("unsandboxed", []); return Array.isArray(v) ? v : []; };
 const sandboxFor = (key) => sandboxOn() && !unsandboxed().includes(key);
 function sandboxChecks(key, label) {
@@ -1219,7 +1291,7 @@ async function watchView(tok, type, id, s, e, q) {
         sheet.className = "sheet";
         sheet.innerHTML = `<h4>Servers</h4>` + list.map((p) => `<button class="prov" data-id="${esc(p.id)}" aria-pressed="${p.id === prov.id}"><span class="dot ${p.health ? (p.health.ok ? "ok" : "down") : ""}"></span>${esc(p.name)}<small>${p.events ? "keeps your place" : ""}</small></button>`).join("")
             + (prov.sandbox === false ? "" : sandboxChecks(prov.id, esc(prov.name)))
-            + `<p>If a server shows an error or a black screen, try the next one. A server that will not play sandboxed can be let out of it here, on its own.</p>`;
+            + `<p>If a server shows an error or a black screen, try the next one. Most servers refuse to play with pop-up blocking on.</p>`;
         $(".ptop", root).after(sheet);
         sheet.addEventListener("click", (ev) => {
             const b = ev.target.closest("button.prov"); if (!b) return;

@@ -48,7 +48,9 @@ public class MainActivity extends Activity {
 
     /**
      * In every frame but the top one (the site): the largest video there answers {westtvCmd} messages from the
-     * frame above, which pass on down to frames below when this one has no video. Each second it reports
+     * frame above, which pass on down to frames below when this one has no video. Play and pause go through the
+     * player's own API where there is one (JW Player, the sports feeds): play() on its bare video element starts
+     * nothing, the player then polls its playlist for ever and never fetches a segment. Each second it reports
      * {westtv:"status"} upward, through each frame in turn to the page. It keeps the sound on: players start
      * muted to be allowed to autoplay, and the TV remote has its own volume.
      */
@@ -57,16 +59,21 @@ public class MainActivity extends Activity {
         + "function pick(){var vs=document.getElementsByTagName('video'),b=null,ba=0;for(var i=0;i<vs.length;i++){var v=vs[i],r=v.getBoundingClientRect(),a=r.width*r.height;"
         + "if(a>ba&&(v.readyState>0||v.currentSrc)){b=v;ba=a;}}return b;}"
         + "function loud(v){try{if(v.muted)v.muted=false;if(v.volume<1)v.volume=1;}catch(e){}}"
-        + "function play(v){try{var p=v.play();if(p&&p.catch)p.catch(function(){});}catch(e){}}"
+        + "function jw(){try{var j=window.jwplayer&&window.jwplayer();return j&&j.getState&&j.play&&j.pause?j:null;}catch(e){return null;}}"
+        + "function play(v){var j=jw();if(j){try{j.play();return;}catch(e){}}try{var p=v.play();if(p&&p.catch)p.catch(function(){});}catch(e){}}"
+        + "function pause(v){var j=jw();if(j){try{j.pause();return;}catch(e){}}v.pause();}"
         + "function kids(m){var f=document.getElementsByTagName('iframe');for(var i=0;i<f.length;i++){try{f[i].contentWindow.postMessage(m,'*');}catch(e){}}}"
         + "function mine(w){var f=document.getElementsByTagName('iframe');for(var i=0;i<f.length;i++){if(f[i].contentWindow===w)return true;}return false;}"
         + "addEventListener('message',function(e){var d=e.data;if(!d||typeof d!=='object')return;"
         + "if(d.westtvCmd){if(e.source!==parent)return;var v=pick();if(!v){kids(d);return;}var c=d.westtvCmd;loud(v);"
-        + "if(c==='toggle'){if(v.paused)play(v);else v.pause();}else if(c==='play')play(v);else if(c==='pause')v.pause();"
+        + "if(c==='toggle'){if(v.paused)play(v);else pause(v);}else if(c==='play')play(v);else if(c==='pause')pause(v);"
         + "else if(c==='seek'&&isFinite(v.duration)){v.currentTime=Math.max(0,Math.min(v.duration-1,+d.t||0));}send(v);}"
         + "else if(d.westtv==='status'&&mine(e.source)){try{parent.postMessage(d,'*');}catch(x){}}},true);"
-        + "function send(v){try{parent.postMessage({westtv:'status',t:v.currentTime||0,d:isFinite(v.duration)?v.duration:0,"
-        + "paused:v.paused,waiting:v.readyState<3&&!v.paused,ended:v.ended},'*');}catch(e){}}"
+        + "function ahead(v){try{var b=v.buffered,t=v.currentTime;for(var i=0;i<b.length;i++){if(b.start(i)<=t+0.5&&b.end(i)>=t)return b.end(i)-t;}}catch(e){}return 0;}"
+        + "function send(v){try{var q={};try{q=v.getVideoPlaybackQuality()||{};}catch(x){}"
+        + "parent.postMessage({westtv:'status',t:v.currentTime||0,d:isFinite(v.duration)?v.duration:0,"
+        + "paused:v.paused,waiting:v.readyState<3&&!v.paused,ended:v.ended,"
+        + "w:v.videoWidth||0,h:v.videoHeight||0,ahead:ahead(v),drop:q.droppedVideoFrames||0,frames:q.totalVideoFrames||0,api:jw()?1:0},'*');}catch(e){}}"
         + "setInterval(function(){var v=pick();if(!v)return;if(!v.paused)loud(v);send(v);},1000);"
         + "})();";
 
@@ -133,6 +140,13 @@ public class MainActivity extends Activity {
         android.util.Log.i("WestTV", "player remote controls (frame script): " + frameScript);
         // SphereTV: the site's tv.js turns on its TV layout. WestTV/2: the page can run its players with the remote.
         s.setUserAgentString(s.getUserAgentString() + " SphereTV/1.0" + (frameScript ? " WestTV/2" : ""));
+
+        // With ADB debugging switched on in the TV's developer options, the pages can be inspected over ADB
+        // (chrome://inspect): that is how playback on the TV itself gets measured. Off otherwise.
+        try {
+            if (android.provider.Settings.Global.getInt(getContentResolver(), android.provider.Settings.Global.ADB_ENABLED, 0) == 1)
+                WebView.setWebContentsDebuggingEnabled(true);
+        } catch (Throwable e) { /* not inspectable, nothing else changes */ }
 
         web.setWebViewClient(new Client(this));
         chrome = new Chrome(this);
