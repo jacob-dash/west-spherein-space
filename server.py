@@ -368,8 +368,17 @@ def save_json(file, data):
 # The sphere-auth gateway in front of this site signs people in; its X-Sphere-Auth
 # header is checked here too (the shared key), and only the owner's GitHub ids pass.
 
-NEWSMAP_ENV = Path(os.environ.get("NEWSMAP_DIR") or Path.home() / "Desktop" / "NewsMap") / ".env"
-SPHERE_CONFIG = Path(os.environ.get("SPHERE_AUTH_DIR") or Path.home() / ".t3" / "projects" / "auth-spherein-space") / "sphere.config.json"
+def _sibling(name, marker, *fallbacks):
+    """A neighbouring project: next to this one, else under Desktop/Infrastructure, else the old places."""
+    for found in (ROOT.parent / name, Path.home() / "Desktop" / "Infrastructure" / name, *fallbacks):
+        if (found / marker).is_file():
+            return found
+    return ROOT.parent / name
+
+
+NEWSMAP_ENV = Path(os.environ.get("NEWSMAP_DIR") or _sibling("NewsMap", ".env")) / ".env"
+SPHERE_CONFIG = Path(os.environ.get("SPHERE_AUTH_DIR") or _sibling(
+    "auth-spherein-space", "sphere.config.json", Path.home() / ".t3" / "projects" / "auth-spherein-space")) / "sphere.config.json"
 
 
 def parse_env(raw):
