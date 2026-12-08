@@ -112,7 +112,7 @@ the end or past 90%; an ad or a broken stream saying "ended" earlier is ignored.
 | --- | --- |
 | Public | https://west.spherein.space behind the sphere-auth gateway (`enforce`); the site also checks the gateway's `X-Sphere-Auth` header itself (owner GitHub ids from sphere-auth's `allowedGithubIds` and NewsMap's `ADMIN_GITHUB_IDS`). A guest link can browse and watch but sees no list or history and cannot change them |
 | Service | scheduled task **SphereWest** (`scripts/install.ps1`): pythonw runs `server.py --port 8870` at logon and every 5 minutes if it is not running, and again a minute after a crash |
-| Tunnel | `node scripts/tunnel-add.mjs add` / `remove` (one ingress rule + DNS record; every other hostname is probed before and after, and the ingress is restored if any got worse) |
+| Tunnel | the shared script in auth-spherein-space: `npm run tunnel-add -- west.spherein.space` (or `node scripts/tunnel-add.mjs remove west.spherein.space`; one ingress rule + DNS record; every other hostname is probed before and after, and the ingress is restored if any got worse) |
 | Status | `west` entry in Nova's `config.json` `services` (status.spherein.space, Nova's repair loop) |
 
 Restart: stop the pythonw process running this `server.py`, then `schtasks /Run /TN SphereWest`.
