@@ -1,3 +1,4 @@
+// Generated from auth-spherein-space/clients/tv.js. Do not edit in place: change the canonical file and run npm run clients:sync there.
 /* tv.js — shared TV / remote-control support for the spherein.space apps.
  *
  * Load it synchronously in <head> (before CSS-dependent paint):  <script src="/tv.js"></script>
