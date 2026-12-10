@@ -162,7 +162,7 @@ public class MainActivity extends Activity {
         String page = "<html><body style='margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;"
             + "background:#1b1a18;color:#eee;font:28px sans-serif;text-align:center'>"
             + "<div style='font-size:40px;font-weight:bold'>Can't reach West</div>"
-            + "<div style='margin-top:16px;color:#aaa'>" + why.replace("<", "&lt;") + "</div>"
+            + "<div style='margin-top:16px;color:#aaa'>" + why.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</div>"
             + "<div style='margin-top:36px;color:#aaa'>Press OK or Menu to try again.</div></body></html>";
         keysToPage = false;
         web.loadDataWithBaseURL("about:offline", page, "text/html", "utf-8", null);

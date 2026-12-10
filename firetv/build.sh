@@ -24,15 +24,30 @@ java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 22 --lib "
 # An older checkout's firetv/sign.keystore is still used (and copied to the data folder) if that is where the key is.
 PASS="${WESTTV_KS_PASS_FILE:-$LOCALAPPDATA/WestViewer/firetv-sign.pass}"
 KS="${WESTTV_KEYSTORE:-$LOCALAPPDATA/WestViewer/firetv-sign.keystore}"
+# Only this account may read the key and its password (no access inherited from the folder). Run on every build,
+# so a file made by an older build.sh is fixed too; a build stops if that fails.
+owner_only() {
+    if command -v icacls >/dev/null 2>&1; then
+        MSYS2_ARG_CONV_EXCL='*' icacls "$(cygpath -w "$1")" /inheritance:r /grant:r "${USERNAME:?}:F" >/dev/null \
+            || { echo "could not restrict $1 to this account" >&2; exit 1; }
+    else
+        chmod 600 "$1" || exit 1
+    fi
+}
 if [ ! -f "$KS" ] && [ -f sign.keystore ]; then
     mkdir -p "$(dirname "$KS")" && cp sign.keystore "$KS" || KS=sign.keystore
 fi
 if [ ! -f "$KS" ]; then
     mkdir -p "$(dirname "$KS")"
-    [ -f "$PASS" ] || head -c 18 /dev/urandom | base64 | tr -d '\n' > "$PASS"
+    if [ ! -f "$PASS" ]; then
+        : > "$PASS" && owner_only "$PASS"   # restricted before the password goes in
+        head -c 18 /dev/urandom | base64 | tr -d '\n' > "$PASS"
+    fi
     keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass:file "$PASS" -alias westtv \
         -keyalg RSA -keysize 2048 -validity 20000 -dname "CN=WestViewer TV"
 fi
 [ -f "$PASS" ] || { echo "No signing password in $PASS" >&2; exit 1; }
+owner_only "$PASS"
+owner_only "$KS"
 "$BT/apksigner.bat" sign --ks "$KS" --ks-pass "file:$PASS" --out WestTV.apk build/aligned.apk
 "$BT/apksigner.bat" verify WestTV.apk && ls -la WestTV.apk

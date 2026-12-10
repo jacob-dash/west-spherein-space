@@ -1,7 +1,8 @@
 # Registers the "SphereWest" scheduled task: WestViewer (server.py) on 127.0.0.1:8870 for
 # west.spherein.space, run by pythonw (no console; it logs to %LOCALAPPDATA%\WestViewer\server.log).
-# Same shape as SphereMusic: started at logon and every 5 minutes when it is not running
-# ("IgnoreNew"), restarted a minute after a crash. Run again after moving Python or the project.
+# Started at logon and every minute when it is not running ("IgnoreNew"), restarted a minute after a crash.
+# Run again after moving Python or the project. Since 2026-12-09 west is served from the k3s cluster and this task is
+# the disabled rollback copy (sphere-server\k8s\scripts\cutover-west.ps1 -Rollback turns it back on).
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $data = Join-Path $env:LOCALAPPDATA 'WestViewer'
@@ -18,12 +19,12 @@ Start-Sleep -Milliseconds 500
 $action = New-ScheduledTaskAction -Execute $py -Argument "`"$(Join-Path $root 'server.py')`" --port 8870 --hostname west.spherein.space" -WorkingDirectory $root
 $user = "$env:USERDOMAIN\$env:USERNAME"
 $logon = New-ScheduledTaskTrigger -AtLogOn -User $user
-$every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
+$every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
 $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
   -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName 'SphereWest' -Action $action -Trigger @($logon, $every) -Settings $settings -Principal $principal `
-  -Description 'WestViewer: west.spherein.space (127.0.0.1:8870). Started at logon and every 5 minutes if it is not running.' -Force | Out-Null
+  -Description 'WestViewer: west.spherein.space (127.0.0.1:8870). Started at logon and every minute if it is not running.' -Force | Out-Null
 Start-ScheduledTask -TaskName 'SphereWest'
 Start-Sleep -Seconds 3
 try { (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8870/healthz).Content } catch { Write-Warning "not answering yet: $_" }
