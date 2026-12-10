@@ -11,14 +11,15 @@ is a list here (DEFAULT_PROVIDERS) that providers.json in the data folder can
 replace without touching the code. The page switches between them, and the
 players that report the playback position (postMessage) keep your place.
 
-Your list, what you have watched and where you stopped are kept here, in the data
-folder (list.json, progress.json), so the phone and the TV share them.
+Your list, what you have watched and where you stopped are kept in PostgreSQL (database
+west, tables list_items and progress; sphere_pg.py), so the phone and the TV share them.
 
-It listens on loopback only. The Cloudflare Tunnel sends west.spherein.space through
-the sphere-auth gateway, whose X-Sphere-Auth header says who is signed in. Requests
-made on this PC itself, not through the tunnel, need no sign-in.
+It listens on loopback (0.0.0.0 in the cluster, --bind). The Cloudflare Tunnel sends
+west.spherein.space through the sphere-auth gateway, whose X-Sphere-Auth header says who
+is signed in. Requests made on this PC itself, not through the tunnel, need no sign-in to
+read; changes made that way also need the X-West-Token header.
 
-Python 3.10+, standard library only:  python server.py [--port 8870]
+Python 3.10+ with requirements.txt (cryptography, psycopg):  python server.py [--port 8870]
 """
 import argparse
 import gzip
@@ -29,14 +30,16 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import socket
 import ssl
+import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -106,11 +109,14 @@ class _RotatingLog:
 
 
 # No console (pythonw, or started detached with output thrown away): keep a log, moved aside past 2 MB.
-if not (_console(sys.stdout) and _console(sys.stderr)):
+# In a container (SPHERE_LOG_STDOUT=1) the output stays on stdout for the cluster's log.
+if not (_console(sys.stdout) and _console(sys.stderr)) and not os.environ.get("SPHERE_LOG_STDOUT"):
     sys.stdout = sys.stderr = _RotatingLog(STATE / "server.log")
 
 sys.path.insert(0, str(ROOT))
 from sphere_auth import identity as sphere_identity  # noqa: E402
+from sphere_kit import health, write_json  # noqa: E402
+import sphere_pg  # noqa: E402
 
 WEB = ROOT / "web"
 OPEN = {   # served without a session
@@ -248,10 +254,16 @@ class TTLCache:
                     return hit[1]
                 try:
                     value = make()
-                except Upstream:
-                    if (old := self.fresh(key, 86400)) is not None:
-                        return old[1]
+                except Problem:
                     raise
+                except Exception as e:   # noqa: BLE001 - unreachable, or an answer of a shape the code did not expect
+                    if not isinstance(e, Upstream):
+                        log(f"[cache] {key[0]}: {type(e).__name__}: {str(e)[:160]}")
+                    if (old := self.fresh(key, self.KEEP)) is not None:
+                        return old[1]
+                    if isinstance(e, Upstream):
+                        raise
+                    raise Upstream(f"{key[0]}: unexpected answer") from None
                 self.put(key, value)
                 return value
         finally:
@@ -262,6 +274,11 @@ class TTLCache:
     def fresh(self, key, seconds):
         hit = self.data.get(key)
         return hit if hit and time.time() - hit[0] < seconds else None
+
+    def peek(self, key):
+        """Whatever is kept for `key` (up to a day old), without fetching: None when nothing is."""
+        hit = self.fresh(key, self.KEEP)
+        return hit[1] if hit else None
 
     def put(self, key, value):
         with self.lock:
@@ -277,7 +294,37 @@ class TTLCache:
 
 
 cache = TTLCache()
+# Two pools, so a calendar or Continue watching that looks up dozens of titles never queues search, the TV
+# schedule or the sports scores behind it.
 pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="meta")
+bulk = ThreadPoolExecutor(max_workers=4, thread_name_prefix="bulk")
+
+
+def gather(jobs, seconds, fallback=lambda _key: None):
+    """{key: result} of the jobs (key -> future) that finished within `seconds`. A late or failed one takes
+    fallback(key) instead (None: left out); late ones keep running and fill the cache for the next request."""
+    done, _ = futures_wait(list(jobs.values()), timeout=seconds)
+    out = {}
+    for key, job in jobs.items():
+        value = None
+        if job in done:
+            try:
+                value = job.result()
+            except (Upstream, Problem):
+                value = fallback(key)
+            except Exception as e:   # noqa: BLE001 - one title must not fail the whole list
+                log(f"[gather] {key}: {type(e).__name__}: {str(e)[:160]}")
+                value = fallback(key)
+        else:
+            value = fallback(key)
+        if value is not None:
+            out[key] = value
+    return out
+
+
+def rows(value):
+    """The dicts in a list a source sent (anything else in it, or no list at all, is skipped)."""
+    return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
 
 
 class WatchedFile:
@@ -307,66 +354,12 @@ class WatchedFile:
             return self.value
 
 
-class Store:
-    """A dict kept in a JSON file in the data folder, written whole (to a temp file, then swapped in)."""
-
-    def __init__(self, name):
-        self.file, self.lock = STATE / name, threading.Lock()
-        self.data = load_json_dict(self.file)
-
-    def snapshot(self):
-        with self.lock:
-            return json.loads(json.dumps(self.data))
-
-    def change(self, fn):
-        with self.lock:
-            result = fn(self.data)
-            try:
-                save_json(self.file, self.data)
-            except OSError as e:
-                log(f"[files] cannot save {self.file.name}: {type(e).__name__}")
-            return result
-
-
-def load_json_dict(file):
-    """The dict saved in `file`, or {} when there is none. A file that does not parse is kept aside
-    (<name>.bad-<time>) and logged, so starting empty never overwrites what was in it."""
-    try:
-        raw = file.read_bytes()
-    except FileNotFoundError:
-        return {}
-    except OSError as e:
-        log(f"[files] cannot read {file.name}: {type(e).__name__}; starting empty")
-        return {}
-    try:
-        data = json.loads(raw.decode("utf-8-sig"))
-        if isinstance(data, dict):
-            return data
-        problem = "not a JSON object"
-    except ValueError:
-        problem = "not valid JSON"
-    bad = file.with_name(f"{file.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
-    try:
-        file.replace(bad)
-        log(f"[files] {file.name} was {problem}: kept as {bad.name}, starting empty")
-    except OSError as e:
-        log(f"[files] {file.name} was {problem} and could not be kept aside ({type(e).__name__}); starting empty")
-    return {}
-
-
-def save_json(file, data):
-    """Written whole to a temp file, flushed to disk, then swapped in."""
-    tmp = file.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(json.dumps(data, separators=(",", ":")))
-        f.flush()
-        os.fsync(f.fileno())
-    tmp.replace(file)
+save_json = write_json   # unique temp file, fsync, rename (retried while Windows holds the target)
 
 
 # ------------------------------------------------------------- sign-in ----
 # The sphere-auth gateway in front of this site signs people in; its X-Sphere-Auth
-# header is checked here too (the shared key), and only the owner's GitHub ids pass.
+# v2 assertion is checked here too, and only the owner's GitHub ids (the gateway's allowedGithubIds) pass.
 
 def _sibling(name, marker, *fallbacks):
     """A neighbouring project: next to this one, else under Desktop/Infrastructure, else the old places."""
@@ -395,22 +388,22 @@ sphere_config = WatchedFile(SPHERE_CONFIG, lambda raw: json.loads(raw.decode("ut
 
 
 def allowed_ids():
-    ids = {str(i) for i in (sphere_config.get() or {}).get("allowedGithubIds", [])}
-    ids |= set(newsmap_env.get().get("ADMIN_GITHUB_IDS", "").replace(" ", "").split(","))
-    return {i for i in ids if i.isdigit()}
+    """The gateway's allowedGithubIds; NewsMap's ADMIN_GITHUB_IDS only when the gateway's config can't be read."""
+    ids = (sphere_config.get() or {}).get("allowedGithubIds")
+    if not isinstance(ids, list):
+        ids = newsmap_env.get().get("ADMIN_GITHUB_IDS", "").replace(" ", "").split(",")
+    return {str(i) for i in ids if str(i).isascii() and str(i).isdigit()}
 
 
 def sphere_user(token, hostname):
-    """The owner, when the gateway vouches for them on `hostname` (this site's own public name). Guest
-    links are turned away here (the gateway does not offer them for this site either)."""
+    """The owner, when the gateway vouches for them on `hostname` (this site's own public name). Guest links and
+    People are refused by the verifier (no guests=True), and the gateway does not offer them for this site."""
     if not token:
         return None
     p = sphere_identity(token, None, expect_host=hostname)
     if not p or str(p.get("sub")) not in allowed_ids():
         return None
-    amr = p.get("amr") if isinstance(p.get("amr"), list) else []
-    # A guest link may browse and watch, never see or change the owner's list and history.
-    return {"id": str(p["sub"]), "login": str(p.get("login") or ""), "guest": "guest" in amr}
+    return {"id": str(p["sub"]), "login": str(p.get("login") or "")}
 
 
 # ------------------------------------------------------------ Cinemeta ----
@@ -476,7 +469,7 @@ def rating_number(value):
 
 def cards(metas, kind):
     seen, out = set(), []
-    for m in metas or []:
+    for m in rows(metas):
         c = card(m, kind)
         if c and c["id"] not in seen:
             seen.add(c["id"])
@@ -506,7 +499,8 @@ def catalog(kind, which, genre="", skip=0):
 def search(q):
     def run():
         out = []
-        futures = {k: pool.submit(fetch_json, f"{CINEMETA}/catalog/{k}/top/search={quote(q)}.json") for k in TYPES}
+        # safe="": a "/" or ".." in the search text must stay part of the text, not become part of the path.
+        futures = {k: pool.submit(fetch_json, f"{CINEMETA}/catalog/{k}/top/search={quote(q, safe='')}.json") for k in TYPES}
         for k, f in futures.items():
             try:
                 out.append(cards(f.result().get("metas"), k))
@@ -529,7 +523,7 @@ def iso_ts(text):
 def meta(kind, mid, force=False):
     """Everything about one title, episodes grouped by season."""
     def run():
-        m = fetch_json(f"{CINEMETA}/meta/{kind}/{mid}.json", timeout=25).get("meta")
+        m = fetch_json(f"{CINEMETA}/meta/{kind}/{mid}.json", timeout=15).get("meta")
         if not isinstance(m, dict) or not m.get("name"):
             raise Problem(404, "Not found")
         out = card({**m, "id": mid}, kind) or {"id": mid, "type": kind, "name": mid}
@@ -544,14 +538,14 @@ def meta(kind, mid, force=False):
             "awards": str(m.get("awards") or "")[:300],
             "status": str(m.get("status") or "")[:40],
             "tmdb": m.get("moviedb_id") if isinstance(m.get("moviedb_id"), int) else None,
-            "trailers": [t["source"] for t in m.get("trailers") or [] if isinstance(t, dict) and re.fullmatch(r"[\w-]{6,20}", str(t.get("source")))][:3],
+            "trailers": [t["source"] for t in rows(m.get("trailers")) if re.fullmatch(r"[\w-]{6,20}", str(t.get("source")))][:3],
             "poster": poster_of({**m, "id": mid}, "large"),
             "bg": https_url(m.get("background")),
             "logo": https_url(m.get("logo")),
         })
         if kind == "series":
             eps = []
-            for v in m.get("videos") or []:
+            for v in rows(m.get("videos")):
                 s, e = v.get("season"), v.get("episode", v.get("number"))
                 if not isinstance(s, int) or not isinstance(e, int):
                     continue
@@ -579,18 +573,20 @@ def aired(ep, now=None):
 def airing():
     """Episodes of known shows that aired today and yesterday on US TV and streaming, most-followed first."""
     def run():
-        today = datetime.now(timezone(timedelta(hours=-5))).date()
+        today = datetime.now(us_eastern()).date()
         jobs = [pool.submit(fetch_json, f"https://api.tvmaze.com/schedule?country=US&date={d}") for d in (today, today - timedelta(days=1))]
         jobs += [pool.submit(fetch_json, f"https://api.tvmaze.com/schedule/web?date={d}") for d in (today, today - timedelta(days=1))]
         best = {}
         for job in jobs:
             try:
-                rows = job.result()
+                found = job.result()
             except Upstream as e:
                 log(f"[tvmaze] {e}")
                 continue
-            for ep in rows if isinstance(rows, list) else []:
+            for ep in rows(found):
                 show = ep.get("show") or (ep.get("_embedded") or {}).get("show") or {}
+                if not isinstance(show, dict):
+                    continue
                 imdb = str((show.get("externals") or {}).get("imdb") or "")
                 weight = show.get("weight") or 0
                 if not IMDB.fullmatch(imdb) or weight < 75 or show.get("language") not in ("English", None):
@@ -630,7 +626,19 @@ ESPN_LEAGUES = {   # ppv.st tag -> ESPN scoreboard path (and extra query)
     "Europa League": "soccer/uefa.europa", "Conference League": "soccer/uefa.europa.conf", "FA Cup": "soccer/eng.fa",
     "Liga MX": "soccer/mex.1",
 }
-EASTERN = timezone(timedelta(hours=-5))
+
+
+def us_eastern(ts=None):
+    """US Eastern time at `ts` (now by default): EDT from the second Sunday of March 2:00 to the first Sunday of
+    November 2:00, EST otherwise (the US rule since 2007). Worked out here, so no tz database is needed."""
+    ts = time.time() if ts is None else ts
+    year = datetime.fromtimestamp(ts, timezone.utc).year
+
+    def sunday(month, nth):
+        return 1 + (6 - datetime(year, month, 1).weekday()) % 7 + 7 * (nth - 1)
+    starts = datetime(year, 3, sunday(3, 2), 7, tzinfo=timezone.utc).timestamp()   # 2:00 EST
+    ends = datetime(year, 11, sunday(11, 1), 6, tzinfo=timezone.utc).timestamp()   # 2:00 EDT
+    return timezone(timedelta(hours=-4 if starts <= ts < ends else -5))
 
 
 def https_url(value):
@@ -642,18 +650,19 @@ def ppv_events():
     def run():
         data = fetch_json(PPV, headers={"User-Agent": BROWSER_UA}, timeout=20)
         now, out = time.time(), []
-        for cat in data.get("streams") or []:
+        for cat in rows(data.get("streams")):
             cname = str(cat.get("category") or "Other")[:40]
-            for s in cat.get("streams") or []:
+            for s in rows(cat.get("streams")):
                 iframe = https_url(s.get("iframe"))
                 if not iframe or not isinstance(s.get("id"), int):
                     continue
                 always = bool(s.get("always_live") or cat.get("always_live"))
-                starts, ends = s.get("starts_at") or 0, s.get("ends_at") or 0
+                starts, ends = (v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+                                for v in (s.get("starts_at"), s.get("ends_at")))
                 if not always and ends and ends < now - 1800:
                     continue
                 feeds = [{"name": str(s.get("source_tag") or "Main")[:60], "iframe": iframe}]
-                for sub in s.get("substreams") or []:
+                for sub in rows(s.get("substreams")):
                     if https_url(sub.get("iframe")) and sub.get("iframe") != iframe:
                         feeds.append({"name": str(sub.get("source_tag") or sub.get("name") or "Alt")[:60], "iframe": sub["iframe"]})
                 out.append({"id": s["id"], "name": str(s.get("name") or "")[:160], "sport": cname, "icon": SPORT_ICONS.get(cname, "🏟️"),
@@ -680,12 +689,12 @@ def espn_board(path, day):
         url = f"{ESPN}/{league}/scoreboard?dates={day}" + (f"&{extra}" if extra else "")
         data = fetch_json(url, timeout=15)
         games = []
-        for ev in data.get("events") or []:
-            comp = (ev.get("competitions") or [{}])[0]
+        for ev in rows(data.get("events")):
+            comp = (rows(ev.get("competitions")) or [{}])[0]
             st = (comp.get("status") or ev.get("status") or {}).get("type") or {}
             teams = []
-            for c in comp.get("competitors") or []:
-                t = c.get("team") or {}
+            for c in rows(comp.get("competitors")):
+                t = c.get("team") if isinstance(c.get("team"), dict) else {}
                 names = [plain_name(t.get(k) or "") for k in ("displayName", "shortDisplayName")]
                 teams.append({"abbr": str(t.get("abbreviation") or "")[:6], "score": str(c.get("score") or ""), "home": c.get("homeAway") == "home",
                               "logo": https_url(t.get("logo")), "names": [n for n in names if n]})
@@ -708,13 +717,22 @@ def side_matches(side, team):
 
 
 def score_for(ev):
+    """The ESPN score for a ppv.st event, or None (never raises: one odd board must not cost the whole list)."""
+    try:
+        return _score_for(ev)
+    except Exception as e:   # noqa: BLE001
+        log(f"[scores] {ev.get('league')}: {type(e).__name__}: {str(e)[:120]}")
+        return None
+
+
+def _score_for(ev):
     path = ESPN_LEAGUES.get(ev["league"])
     if not path or ev["always"] or not ev["starts"]:
         return None
     sides = re.split(r"\s+(?:vs\.?|v\.?|at|@)\s+", ev["name"], maxsplit=1, flags=re.I)
     if len(sides) != 2:
         return None
-    day = datetime.fromtimestamp(ev["starts"], EASTERN).strftime("%Y%m%d")
+    day = datetime.fromtimestamp(ev["starts"], us_eastern(ev["starts"])).strftime("%Y%m%d")
     try:
         games = espn_board(path, day)
     except Upstream:
@@ -738,9 +756,10 @@ def sports(with_scores=True):
     if with_scores:
         # scores for what is on now or starts within the hour (ESPN boards are cached for 25 s)
         wanted = [e for e in out if not e["always"] and e["starts"] and e["starts"] - 3600 <= now <= (e["ends"] or e["starts"] + 5 * 3600)]
-        for e, sc in zip(wanted, pool.map(score_for, wanted)):
-            if sc:
-                e["score"] = sc
+        # A slow ESPN costs at most a few seconds: games whose score is not in by then go without one.
+        scores = gather({i: pool.submit(score_for, e) for i, e in enumerate(wanted)}, 6)
+        for i, sc in scores.items():
+            wanted[i]["score"] = sc
     out.sort(key=lambda e: (not e["live"], e["always"], e["starts"] or 0, -e["viewers"]))
     return out
 
@@ -784,16 +803,15 @@ DEFAULT_PROVIDERS = [
 
 def parse_providers(raw):
     data = json.loads(raw.decode("utf-8-sig"))
-    rows = data.get("providers") if isinstance(data, dict) else data
     out = []
-    for p in rows if isinstance(rows, list) else []:
-        if not isinstance(p, dict) or not re.fullmatch(r"[\w-]{1,30}", str(p.get("id"))):
+    for p in rows(data.get("providers") if isinstance(data, dict) else data):
+        if not re.fullmatch(r"[\w-]{1,30}", str(p.get("id"))):
             continue
         if not all(str(p.get(k, "")).startswith("https://") for k in ("movie", "tv")):
             continue
         out.append({"id": p["id"], "name": str(p.get("name") or p["id"])[:40], "needs": "tmdb" if p.get("needs") == "tmdb" else "imdb",
                     "events": bool(p.get("events")), "movie": p["movie"], "tv": p["tv"], "off": bool(p.get("off")),
-                    **({"sandbox": False} if p.get("sandbox") is False else {}),
+                    **({"sandbox": p["sandbox"]} if isinstance(p.get("sandbox"), bool) else {}),
                     **({"referrer": p["referrer"]} if p.get("referrer") in REFERRER_POLICIES else {})})
     if not out:
         raise ValueError("no usable providers")
@@ -809,29 +827,46 @@ def providers():
     return [{**p, "health": provider_health.get(p["id"])} for p in rows if not p.get("off")]
 
 
+def fill_template(template, **values):
+    """A player URL from its template, the same way the page builds it (buildUrl in index.html): unknown
+    placeholders become empty, and a startAt=0 / progress=0 is dropped."""
+    url = re.sub(r"\{(\w+)\}", lambda m: str(values.get(m.group(1), "")), template)
+    return re.sub(r"([?&])(startAt|progress)=0(&|$)", lambda m: m.group(1) if m.group(3) else "", url, count=1)
+
+
 def check_providers():
     """Every few hours: does each player answer for a well-known film from this PC? A hint for ordering, nothing more
     (the viewer's own network loads the player, and some names do not resolve here but do elsewhere)."""
     while True:
-        for p in providers():
-            url = p["movie"].format(imdb="tt1375666", tmdb=27205, s=1, e=1, t=0, color="d97757")
-            started = time.monotonic()
-            try:
-                # Not followed, and only the start is read: a redirect counts as an answer (to wherever it points).
-                status, body = fetch(url, timeout=12, headers={"User-Agent": BROWSER_UA, "Accept": "text/html"},
-                                     limit=PROBE_MAX, follow=False, truncate=True)
-                ok = 300 <= status < 400 or (200 <= status < 300 and len(body) > 600 and b"Redirecting..." not in body[:2000])
-            except Upstream:
-                ok = False
-            provider_health[p["id"]] = {"ok": ok, "at": int(time.time()), "ms": int((time.monotonic() - started) * 1000)}
-        log("[players] " + " ".join(f"{k}:{'ok' if v['ok'] else 'down'}" for k, v in provider_health.items()))
+        try:
+            check_providers_once()
+        except Exception as e:   # noqa: BLE001 - the thread must outlive one bad pass
+            log(f"[players] check failed: {type(e).__name__}: {str(e)[:160]}")
         time.sleep(3 * 3600)
+
+
+def check_providers_once():
+    for p in providers():
+        url = fill_template(p["movie"], imdb="tt1375666", tmdb=27205, s=1, e=1, t=0, color="d97757")
+        started = time.monotonic()
+        try:
+            # Not followed, and only the start is read: a redirect counts as an answer (to wherever it points).
+            status, body = fetch(url, timeout=12, headers={"User-Agent": BROWSER_UA, "Accept": "text/html"},
+                                 limit=PROBE_MAX, follow=False, truncate=True)
+            ok = 300 <= status < 400 or (200 <= status < 300 and len(body) > 600 and b"Redirecting..." not in body[:2000])
+        except Upstream:
+            ok = False
+        provider_health[p["id"]] = {"ok": ok, "at": int(time.time()), "ms": int((time.monotonic() - started) * 1000)}
+    log("[players] " + " ".join(f"{k}:{'ok' if v['ok'] else 'down'}" for k, v in provider_health.items()))
 
 
 # ------------------------------------------------- list and progress ----
 
-my_list = Store("list.json")        # id -> {type, name, poster, year, at}
-progress = Store("progress.json")   # id -> {type, name, poster, bg, s, e, t, d, at, seen: {"s:e"|"movie": ts}, hidden}
+# In PostgreSQL since 2026-12-09 (list.json / progress.json before; tables list_items and progress, one row per title).
+DB = sphere_pg.Db("west", ROOT, [sphere_pg.kv_table_sql("list_items") + "; " + sphere_pg.kv_table_sql("progress")],
+                  lambda text: Problem(503, text), log, STATE)
+my_list = sphere_pg.KV(DB, "list_items", "list.json")   # id -> {type, name, poster, year, at}
+progress = sphere_pg.KV(DB, "progress", "progress.json")   # id -> {type, name, poster, bg, s, e, t, d, at, seen: {"s:e"|"movie": ts}, hidden}
 DONE_AT = 0.9
 ENDED_WITHIN = 180
 
@@ -840,48 +875,61 @@ def summary_of(m):
     return {"type": m["type"], "name": m["name"], "poster": m.get("poster") or "", "bg": m.get("bg") or "", "year": m.get("year") or ""}
 
 
+def title_info(kind, mid):
+    """(meta or None, card summary) for a save. With the source down and nothing cached, the summary stored before
+    (or the bare id) stands in, so an outage never costs a saved position; the next save fills it in again."""
+    try:
+        m = meta(kind, mid)
+        return m, summary_of(m)
+    except Upstream as e:
+        log(f"[save] {mid}: {e}; saved with the stored summary")
+        old = progress.get(mid) or my_list.get(mid) or {}
+        return None, {"type": kind, "name": str(old.get("name") or mid), "poster": old.get("poster") or "",
+                      "bg": old.get("bg") or "", "year": old.get("year") or ""}
+
+
 def set_listed(kind, mid, on):
-    m = meta(kind, mid)
-    def go(d):
-        if on:
-            d[mid] = {**summary_of(m), "at": int(time.time())}
-        else:
-            d.pop(mid, None)
-    my_list.change(go)
+    if on:
+        _, summary = title_info(kind, mid)
+        my_list.put(mid, {**summary, "at": int(time.time())})
+    else:
+        my_list.delete(mid)
     return {"ok": True, "listed": on}
 
 
 def record(kind, mid, s, e, t, d, ended):
     """Where playback is; past 90% (or "ended" within the last 3 minutes) it counts as watched.
     A player saying "ended" anywhere else (an ad, a trailer, a broken stream) is not believed."""
-    m = meta(kind, mid)
+    _, summary = title_info(kind, mid)
     key = "movie" if kind == "movie" else f"{s}:{e}"
     done = bool(d) and (t / d >= DONE_AT or (bool(ended) and d - t <= ENDED_WITHIN))
-    def go(data):
-        entry = data.get(mid) or {"seen": {}}
-        entry.update(summary_of(m))
+
+    def go(entry):
+        entry.setdefault("seen", {})
+        entry.update(summary)
         length = d
         if not length and (entry.get("s"), entry.get("e")) == (s, e):   # opened again: keep the length it knew
             length = entry.get("d", 0)
         entry.update({"s": s, "e": e, "t": round(t, 1), "d": round(length, 1), "at": int(time.time()), "hidden": False})
         if done:
-            entry.setdefault("seen", {})[key] = int(time.time())
+            entry["seen"][key] = int(time.time())
             entry["t"] = 0
-        data[mid] = entry
-        return entry
-    entry = progress.change(go)
-    return {"ok": True, "done": done, "seen": list(entry.get("seen", {}))}
+        return list(entry["seen"])
+    return {"ok": True, "done": done, "seen": progress.change_one(mid, go)}
 
 
 def set_seen(kind, mid, s, e, on, upto=False):
-    """Mark one episode (or the movie) watched or not; `upto` also marks every aired episode before it."""
-    m = meta(kind, mid)
+    """Mark one episode (or the movie) watched or not; `upto` also marks every aired episode before it (needs the
+    episode list: with the source down only the one episode is marked)."""
+    m, summary = title_info(kind, mid)
     keys = ["movie"] if kind == "movie" else [f"{s}:{e}"]
-    if kind == "series" and upto:
+    if kind == "series" and upto and m:
         keys = [f"{x['s']}:{x['e']}" for x in m.get("episodes", []) if x["s"] > 0 and (x["s"], x["e"]) <= (s, e) and aired(x)] or keys
-    def go(data):
-        entry = data.get(mid) or {"seen": {}, "t": 0, "d": 0}
-        entry.update(summary_of(m))
+
+    def go(entry):
+        if not entry:
+            entry.update({"seen": {}, "t": 0, "d": 0})
+        entry.update(summary)
         seen = entry.setdefault("seen", {})
         for k in keys:
             if on:
@@ -891,17 +939,15 @@ def set_seen(kind, mid, s, e, on, upto=False):
         if on and kind == "series":
             entry.update({"s": s, "e": e, "t": 0, "d": 0})
         entry["at"], entry["hidden"] = int(time.time()), False
-        data[mid] = entry
-        return entry
-    entry = progress.change(go)
-    return {"ok": True, "seen": list(entry.get("seen", {}))}
+        return list(seen)
+    return {"ok": True, "seen": progress.change_one(mid, go)}
 
 
 def hide(mid):
-    def go(data):
-        if mid in data:
-            data[mid]["hidden"] = True
-    progress.change(go)
+    def go(entry):
+        if entry:
+            entry["hidden"] = True
+    progress.change_one(mid, go)
     return {"ok": True}
 
 
@@ -925,7 +971,9 @@ def continue_watching():
     now, out = time.time(), []
     data = progress.snapshot()
     entries = sorted(((k, v) for k, v in data.items() if not v.get("hidden")), key=lambda kv: -kv[1].get("at", 0))[:40]
-    series = {k: pool.submit(meta, "series", k) for k, v in entries if v.get("type") == "series"}
+    # At most ~10 s on a cold cache: a title whose lookup is late uses the copy kept from before (or waits for next time).
+    series = gather({k: bulk.submit(meta, "series", k) for k, v in entries if v.get("type") == "series"}, 10,
+                    lambda k: cache.peek(("meta", "series", k)))
     for mid, v in entries:
         base = {"id": mid, "type": v["type"], "name": v.get("name", ""), "poster": v.get("poster", ""), "bg": v.get("bg", ""), "at": v.get("at", 0)}
         if v["type"] == "movie":
@@ -933,9 +981,8 @@ def continue_watching():
                 continue
             out.append({**base, "t": v.get("t", 0), "d": v.get("d", 0)})
             continue
-        try:
-            m = series[mid].result()
-        except (Upstream, Problem):
+        m = series.get(mid)
+        if not m:
             continue
         ep, new = next_up(v, m.get("episodes", []), now)
         if not ep:
@@ -953,13 +1000,9 @@ def calendar():
     data, listed = progress.snapshot(), my_list.snapshot()
     ids = {k for k, v in listed.items() if v.get("type") == "series"}
     ids |= {k for k, v in data.items() if v.get("type") == "series" and not v.get("hidden")}
-    jobs = {k: pool.submit(meta, "series", k) for k in list(ids)[:80]}
+    metas = gather({k: bulk.submit(meta, "series", k) for k in list(ids)[:80]}, 15, lambda k: cache.peek(("meta", "series", k)))
     out = []
-    for mid, job in jobs.items():
-        try:
-            m = job.result()
-        except (Upstream, Problem):
-            continue
+    for mid, m in metas.items():
         seen = (data.get(mid) or {}).get("seen") or {}
         for x in m.get("episodes", []):
             if x["s"] > 0 and x.get("at") and now - 14 * 86400 <= x["at"] <= now + 42 * 86400:
@@ -982,7 +1025,7 @@ def library():
 
 
 def state_of(mid):
-    p, listed = (progress.snapshot().get(mid) or {}), mid in my_list.data
+    p, listed = (progress.get(mid) or {}), my_list.get(mid) is not None
     return {"listed": listed, "seen": list((p.get("seen") or {}).keys()), "s": p.get("s"), "e": p.get("e"),
             "t": p.get("t", 0), "d": p.get("d", 0)}
 
@@ -1072,9 +1115,89 @@ class Server(ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 
+    # At most this many connections are served at once (one thread each); past that a new one gets a bare 503 and is
+    # closed, instead of the process starting threads without end. The gateway is the only caller in the cluster.
+    MAX_CONNECTIONS = 128
+
+    def server_activate(self):
+        self.slots = threading.BoundedSemaphore(self.MAX_CONNECTIONS)
+        super().server_activate()
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            try:
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nRetry-After: 2\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
 
 # Headers that only a request through the tunnel carries (Cloudflare's, and the gateway's X-Forwarded-*).
 LOCAL_NEVER = ("Cf-Connecting-IP", "Cf-Ray", "Cf-Visitor", "X-Forwarded-For", "X-Forwarded-Host", "X-Sphere-Auth")
+# A program on this PC that changes something over loopback (POST) also sends this header with the token in
+# <data>\local-token.txt (made once, readable only by this account), as music does with X-Music-Token.
+LOCAL_TOKEN_HEADER = "X-West-Token"
+# In the cluster the same token comes from the secret west-local-token (WESTVIEWER_LOCAL_TOKEN_FILE), for
+# programs that reach the pod through `sk port-forward` (which arrives on the pod's loopback).
+LOCAL_TOKEN_FILE = Path(os.environ.get("WESTVIEWER_LOCAL_TOKEN_FILE") or STATE / "local-token.txt")
+
+
+def owner_only(path):
+    """Only this account may read the file: no inherited access (other accounts on this PC, sandbox users).
+    True when that took; False means the file must not hold a secret."""
+    try:
+        if os.name == "nt":
+            if not os.environ.get("USERNAME"):
+                return False
+            done = subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{os.environ['USERNAME']}:F"],
+                                  capture_output=True, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return done.returncode == 0
+        os.chmod(path, 0o600)
+        return True
+    except OSError:
+        return False
+
+
+def local_token():
+    """The X-West-Token value, made once in the data folder. None (changes over loopback refused) when a token file
+    was named (WESTVIEWER_LOCAL_TOKEN_FILE: the pod's read-only secret) but holds no usable token, or when a new
+    file could not be restricted to this account."""
+    try:
+        s = LOCAL_TOKEN_FILE.read_text("ascii").strip()
+        if len(s) >= 32 and all(c in "0123456789abcdef" for c in s):
+            return s
+    except (OSError, ValueError):
+        pass
+    if os.environ.get("WESTVIEWER_LOCAL_TOKEN_FILE"):
+        log(f"[local] {LOCAL_TOKEN_FILE} holds no usable token: changes made on this PC are refused")
+        return None
+    s = secrets.token_hex(32)
+    try:
+        LOCAL_TOKEN_FILE.write_bytes(b"")   # restrict it before the secret goes in
+        if not owner_only(LOCAL_TOKEN_FILE):
+            LOCAL_TOKEN_FILE.unlink(missing_ok=True)
+            log(f"[local] could not restrict {LOCAL_TOKEN_FILE.name} to this account: changes made on this PC are refused")
+            return None
+        LOCAL_TOKEN_FILE.write_text(s, "ascii")
+    except OSError as e:
+        log(f"[local] cannot write {LOCAL_TOKEN_FILE.name} ({type(e).__name__}): changes made on this PC are refused")
+        return None
+    return s
+
+
+LOCAL_TOKEN = local_token()
 
 
 def digits(value, longest=9):
@@ -1144,13 +1267,27 @@ class Handler(BaseHTTPRequestHandler):
             loopback = ipaddress.ip_address(self.client_address[0]).is_loopback
         except ValueError:
             loopback = False
-        return (loopback and self.headers.get("Host", "").lower() in self.server.local_hosts
-                and not any(self.headers.get(h) for h in LOCAL_NEVER))
+        host = self.headers.get("Host", "").lower()
+        return (loopback and host in self.server.local_hosts
+                and not any(self.headers.get(h) for h in LOCAL_NEVER) and self.not_another_site(host))
+
+    def not_another_site(self, host):
+        """Not a page on another site making the owner's browser ask (anime's rule): a browser names the page in
+        Origin and says in Sec-Fetch-Site whether it is this site's own. A plain program sends neither."""
+        origin = self.headers.get("Origin")
+        if origin is not None and origin.lower() != f"http://{host}":
+            return False
+        site = self.headers.get("Sec-Fetch-Site")
+        return site is None or site in ("same-origin", "none")
+
+    def local_token_ok(self):
+        got = self.headers.get(LOCAL_TOKEN_HEADER) or ""
+        return LOCAL_TOKEN is not None and secrets.compare_digest(got.encode("ascii", "replace"), LOCAL_TOKEN.encode())
 
     def who(self):
         """The signed-in account; a request made on this PC itself (not through the tunnel) needs none."""
         if self.local():
-            return {"login": "this PC", "local": True, "guest": False}
+            return {"login": "this PC", "local": True}
         # The assertion must be for this site's own public name, whatever Host the request claims.
         return sphere_user(self.headers.get("X-Sphere-Auth"), self.server.hostname)
 
@@ -1193,10 +1330,8 @@ class Handler(BaseHTTPRequestHandler):
     do_POST = do_GET
 
     def body(self):
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = -1
+        given = (self.headers.get("Content-Length") or "0").strip()
+        length = int(given) if digits(given, 5) else -1   # plain digits only: no sign, "_" or other int() leniency
         if not 0 <= length <= 4096:
             self.close_connection = True
             raise Problem(400, "Bad request")
@@ -1222,7 +1357,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return self.json(403, {"error": "forbidden"})
         elif path == "/healthz":
-            return self.send(200, "ok")
+            ok = DB.health()
+            return self.json(200 if ok else 503, health(ok, **({} if ok else {"error": "database unavailable"})))
         if path in OPEN and method != "POST":
             return self.file(*OPEN[path], *(("no-cache",) if path == "/tv.js" else ()))
         user = self.who()
@@ -1234,12 +1370,10 @@ class Handler(BaseHTTPRequestHandler):
                                                    "/.sphere/login?" + urlencode({"next": path}), "Sign in"),
                                  "text/html; charset=utf-8")
             return self.json(401, {"error": "Sign in first"})
-        guest = bool(user.get("guest"))
-
         if method == "POST":
             data = self.body()
-            if guest:
-                raise Problem(403, "A guest link cannot change the list or history.")
+            if user.get("local") and not self.local_token_ok():
+                raise Problem(403, f"A change made on this PC needs the {LOCAL_TOKEN_HEADER} header (the token is in local-token.txt in the data folder).")
             kind, mid = data.get("type"), data.get("id")
             if kind not in TYPES or not isinstance(mid, str) or not IMDB.fullmatch(mid):
                 raise Problem(400, "Unknown title")
@@ -1266,7 +1400,7 @@ class Handler(BaseHTTPRequestHandler):
                 name = CONTROL.sub("", tv.group(0))[:80]
                 TV_SEEN.add(tv.group(0))
                 log(f"[tv] app connected: {name}" + ("" if "WestTV/" in name else " (no player remote controls)"))
-            return self.json(200, {"local": bool(user.get("local")), "guest": guest})
+            return self.json(200, {"local": bool(user.get("local"))})
         if path == "/api/tvstat":
             # The Fire TV app's watchdog on a live feed (sportsWatch in index.html): seconds played and stalled since
             # its last note, the lowest buffer, the picture size, frames dropped, and what it did about it.
@@ -1299,7 +1433,7 @@ class Handler(BaseHTTPRequestHandler):
             if kind not in TYPES or not IMDB.fullmatch(mid):
                 raise Problem(400, "Unknown title")
             m = meta(kind, mid, one("refresh") == "1")
-            return self.json(200, {**m, "state": None if guest else state_of(mid)})
+            return self.json(200, {**m, "state": state_of(mid)})
         if path == "/api/airing":
             return self.json(200, {"items": airing()})
         if path == "/api/sports":
@@ -1307,11 +1441,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/providers":
             return self.json(200, {"providers": providers()})
         if path == "/api/continue":
-            return self.json(200, {"items": [] if guest else continue_watching()})
+            return self.json(200, {"items": continue_watching()})
         if path == "/api/calendar":
-            return self.json(200, {"items": [] if guest else calendar()})
+            return self.json(200, {"items": calendar()})
         if path == "/api/library":
-            return self.json(200, {"list": [], "history": []} if guest else library())
+            return self.json(200, library())
         return self.json(404, {"error": "Not found"})
 
 
@@ -1335,15 +1469,22 @@ def main():
     parser.add_argument("--hostname", default=os.environ.get("WESTVIEWER_HOSTNAME") or "west.spherein.space",
                         help="the public name the Cloudflare Tunnel serves this under")
     parser.add_argument("--no-checks", action="store_true", help="do not probe the players (for test copies)")
+    parser.add_argument("--bind", default=os.environ.get("WESTVIEWER_BIND") or "127.0.0.1",
+                        help="address to listen on (0.0.0.0 in the cluster)")
+    parser.add_argument("--import-legacy", metavar="DIR",
+                        help="import list.json and progress.json from DIR into PostgreSQL (idempotent), then exit")
     args = parser.parse_args()
-    server = Server(("127.0.0.1", args.port), Handler)
+    if args.import_legacy:
+        print(json.dumps(sphere_pg.import_legacy(DB, {"list.json": my_list, "progress.json": progress}, args.import_legacy, log)))
+        return
+    server = Server((args.bind, args.port), Handler)
     server.hostname = args.hostname.strip().lower().strip(".")
     server.local_hosts = {f"127.0.0.1:{args.port}", f"localhost:{args.port}"}
     server.hosts = {server.hostname} | server.local_hosts
     threading.Thread(target=watch_for_stalls, name="stall-watch", daemon=True).start()
     if not args.no_checks:
         threading.Thread(target=check_providers, name="player-check", daemon=True).start()
-    log(f"WestViewer on http://127.0.0.1:{args.port} for https://{server.hostname}")
+    log(f"WestViewer on http://{args.bind}:{args.port} for https://{server.hostname}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

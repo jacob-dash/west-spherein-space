@@ -394,7 +394,6 @@ const store = {
     get(k, d) { try { const v = localStorage.getItem("west." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem("west." + k, JSON.stringify(v)); } catch {} },
 };
-let ME = { guest: false };
 
 async function api(path, body) {
     const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
@@ -557,7 +556,7 @@ async function home(tok) {
     const s = page("over flush");
     document.title = "West";
     s.innerHTML = `<div class="hero" id="hero"><div class="hin pad"><h1>&nbsp;</h1></div></div>`
-        + (ME.guest ? "" : railHTML("cont", "Continue watching", skeletons(4, "w")))
+        + railHTML("cont", "Continue watching", skeletons(4, "w"))
         + railHTML("lsports", "Live sports", skeletons(4, "w"), "/sports")
         + railHTML("airing", 'New on TV <small>aired today and yesterday</small>', skeletons(8, "p"))
         + railHTML("pm", "Popular movies", skeletons(8, "p"), "/browse?type=movie&list=popular")
@@ -567,7 +566,7 @@ async function home(tok) {
         + railHTML("tm", "Top rated movies", skeletons(8, "p"), "/browse?type=movie&list=top");
     restoreScroll();
     const live = () => tok === navTok;
-    if (!ME.guest) api("/api/continue").then((r) => live() && fillRail($("#cont"), contHTML(r.items))).catch(() => live() && fillRail($("#cont"), ""));
+    api("/api/continue").then((r) => live() && fillRail($("#cont"), contHTML(r.items))).catch(() => live() && fillRail($("#cont"), ""));
     api("/api/sports").then((r) => {
         if (!live()) return;
         const now = r.events.filter((e) => e.live && !e.always);
@@ -723,8 +722,8 @@ async function titleView(tok, type, id, q) {
         + (m.logo ? `<img class="hlogo" src="${esc(m.logo)}" alt="${esc(m.name)}">` : `<h1>${esc(m.name)}</h1>`)
         + `<p class="hmeta">${metaBits.map((x) => `<span>${x}</span>`).join("")}</p><p class="htext">${esc(m.text)}</p>`
         + `<div class="hbtns">${playHref ? `<a class="btn primary" data-tv-autofocus href="${esc(playHref)}">${ICON.play}${esc(playLabel)}</a>` : `<span class="btn" aria-disabled="true">${esc(playLabel)}</span>`}`
-        + (ME.guest ? "" : `<button class="btn ghost ${st.listed ? "on" : ""}" id="listBtn">${st.listed ? ICON.tick + "On my list" : ICON.plus + "My list"}</button>`)
-        + (type === "movie" && !ME.guest ? `<button class="btn ghost ${seen.has("movie") ? "on" : ""}" id="seenBtn">${ICON.tick}${seen.has("movie") ? "Watched" : "Mark watched"}</button>` : "")
+        + `<button class="btn ghost ${st.listed ? "on" : ""}" id="listBtn">${st.listed ? ICON.tick + "On my list" : ICON.plus + "My list"}</button>`
+        + (type === "movie" ? `<button class="btn ghost ${seen.has("movie") ? "on" : ""}" id="seenBtn">${ICON.tick}${seen.has("movie") ? "Watched" : "Mark watched"}</button>` : "")
         + (m.trailers?.length ? `<button class="btn ghost" id="trailerBtn">${ICON.film}Trailer</button>` : "")
         + `</div></div></div>`
         + (type === "series" && eps.length ? `<div class="pad sec" id="epsec"><h2>Episodes</h2><div class="seg seasons" id="seasons"></div><div class="eps" id="eps"></div></div>` : "")
@@ -759,7 +758,7 @@ async function titleView(tok, type, id, q) {
                 const pct = st.s === x.s && st.e === x.e && st.d && !seen.has(k) ? (st.t / st.d) * 100 : 0;
                 return `<div class="ep ${seen.has(k) ? "seen" : ""} ${future ? "future" : ""}"><a class="eshot" href="${href}">${x.thumb ? `<img loading="lazy" src="${esc(x.thumb)}" alt="">` : ""}<span class="num">E${x.e}</span>${pct ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</a>`
                     + `<div><a class="et" href="${href}">${esc(x.name)}</a><div class="em">${x.at ? (future ? "Airs " + dayLabel(x.at) : shortDate(x.at)) : "Date unknown"}${x.rating ? ` · <span class="star">★</span> ${esc(x.rating)}` : ""}</div>${x.text ? `<p class="ex">${esc(x.text)}</p>` : ""}</div>`
-                    + (ME.guest || future ? "<span></span>" : `<button class="check" data-s="${x.s}" data-e="${x.e}" aria-pressed="${seen.has(k)}" aria-label="Watched">${ICON.tick}</button>`) + `</div>`;
+                    + (future ? "<span></span>" : `<button class="check" data-s="${x.s}" data-e="${x.e}" aria-pressed="${seen.has(k)}" aria-label="Watched">${ICON.tick}</button>`) + `</div>`;
             }).join("");
         };
         segs.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { renderSeason(+b.dataset.s); history.replaceState({}, "", `/series/${id}?s=${b.dataset.s}`); } });
@@ -804,7 +803,6 @@ async function calendarView(tok) {
     const s = page();
     document.title = "Calendar · West";
     s.innerHTML = `<div class="pad sec"><h2>Calendar <small>your shows, two weeks back to six weeks ahead</small></h2><p class="note">Loading…</p></div>`;
-    if (ME.guest) { $(".note", s).textContent = "A guest link has no list of shows."; return; }
     const r = await api("/api/calendar");
     if (tok !== navTok) return;
     const box = $(".sec", s);
@@ -838,7 +836,6 @@ async function libraryView(tok, tab) {
     s.innerHTML = `<div class="pad sec"><div class="seg" id="lt"><button data-t="list" aria-pressed="${tab === "list"}">My list</button><button data-t="history" aria-pressed="${tab === "history"}">History</button></div><div id="lg" style="margin-top:18px"><div class="grid">${skeletons(12, "p")}</div></div>`
         + `<p class="note" style="margin-top:30px;font-size:13px">${window.TV && TV.on ? "" : 'On a TV, add <b>?tv=1</b> to the address for remote-control navigation.'}</p></div>`;
     $$("#lt button", s).forEach((b) => b.onclick = () => go("/library?s=" + b.dataset.t, true));
-    if (ME.guest) { $("#lg", s).innerHTML = `<p class="note">A guest link has no list or history.</p>`; return; }
     const r = await api("/api/library");
     if (tok !== navTok) return;
     const items = tab === "list" ? r.list : r.history;
@@ -1237,13 +1234,13 @@ async function watchView(tok, type, id, s, e, q) {
     const startT = Number(q.get("t")) || 0;
     const acts = $(".pacts", root);
     acts.innerHTML = `<button class="btn" id="srvBtn">${ICON.server}<span class="lbl" id="srvName"></span></button>`
-        + (ME.guest ? "" : `<button class="btn ${seenNow.has(key) ? "on" : ""}" id="pSeen">${ICON.tick}<span class="lbl">${seenNow.has(key) ? "Watched" : "Mark watched"}</span></button>`)
+        + `<button class="btn ${seenNow.has(key) ? "on" : ""}" id="pSeen">${ICON.tick}<span class="lbl">${seenNow.has(key) ? "Watched" : "Mark watched"}</span></button>`
         + (nextEp ? `<button class="btn" id="pNext">${ICON.next}<span class="lbl">Next</span></button>` : "");
     const frame = $(".frame", root);
     const st = {
         t: startT, d: 0, ended: false, lastSent: 0, sentT: -1, events: false,
         flush(final) {
-            if (ME.guest || !st.events) return;
+            if (!st.events) return;
             if (Math.abs(st.t - st.sentT) < 5 && !st.ended) return;
             const body = { type, id, s, e, t: Math.max(0, Math.min(st.t, 86400)), d: Math.max(0, Math.min(st.d, 86400)), ended: st.ended };
             st.sentT = st.t; st.lastSent = Date.now();
@@ -1254,7 +1251,7 @@ async function watchView(tok, type, id, s, e, q) {
     player = st;
     const markSeenUI = (on) => { const b = $("#pSeen"); if (b) { b.classList.toggle("on", on); $(".lbl", b).textContent = on ? "Watched" : "Mark watched"; } seenNow[on ? "add" : "delete"](key); };
     // Opening a title puts it in history right away (the players that report nothing still leave a place to come back to).
-    if (!ME.guest) api("/api/progress", { type, id, s, e, t: startT, d: 0, ended: false }).catch(() => {});
+    api("/api/progress", { type, id, s, e, t: startT, d: 0, ended: false }).catch(() => {});
     let iframe;
     const load = () => {
         $("#srvName").textContent = prov.name;
@@ -1263,7 +1260,8 @@ async function watchView(tok, type, id, s, e, q) {
         iframe.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture";
         iframe.allowFullscreen = true;
         iframe.referrerPolicy = prov.referrer || "no-referrer";
-        if (prov.sandbox !== false && sandboxFor(prov.id)) iframe.setAttribute("sandbox", SANDBOX + " allow-pointer-lock");
+        // providers.json "sandbox": true = always sandboxed (a player known to play that way); false = never.
+        if (prov.sandbox === true || (prov.sandbox !== false && sandboxFor(prov.id))) iframe.setAttribute("sandbox", SANDBOX + " allow-pointer-lock");
         iframe.src = buildUrl(prov, m, s, e, st.t > 30 ? st.t : 0);
         frame.append(iframe);
         st.events = false;
@@ -1290,7 +1288,7 @@ async function watchView(tok, type, id, s, e, q) {
         const sheet = document.createElement("div");
         sheet.className = "sheet";
         sheet.innerHTML = `<h4>Servers</h4>` + list.map((p) => `<button class="prov" data-id="${esc(p.id)}" aria-pressed="${p.id === prov.id}"><span class="dot ${p.health ? (p.health.ok ? "ok" : "down") : ""}"></span>${esc(p.name)}<small>${p.events ? "keeps your place" : ""}</small></button>`).join("")
-            + (prov.sandbox === false ? "" : sandboxChecks(prov.id, esc(prov.name)))
+            + (typeof prov.sandbox === "boolean" ? "" : sandboxChecks(prov.id, esc(prov.name)))
             + `<p>If a server shows an error or a black screen, try the next one. Most servers refuse to play with pop-up blocking on.</p>`;
         $(".ptop", root).after(sheet);
         sheet.addEventListener("click", (ev) => {
@@ -1305,7 +1303,7 @@ async function watchView(tok, type, id, s, e, q) {
         try { await api("/api/seen", { type, id, s, e, on }); markSeenUI(on); } catch (err) { alert(err.message); }
     });
     const goNext = async () => {
-        if (!ME.guest && !seenNow.has(key)) { try { await api("/api/seen", { type, id, s, e, on: true }); } catch {} }
+        if (!seenNow.has(key)) { try { await api("/api/seen", { type, id, s, e, on: true }); } catch {} }
         go(watchUrl(m, nextEp.s, nextEp.e), true);
     };
     $("#pNext")?.addEventListener("click", goNext);
@@ -1351,8 +1349,7 @@ function leave() {
 
 // ---------- start ----------
 (async () => {
-    try { ME = await api("/api/me"); } catch {}
-    if (ME.guest) $$('nav#tabs a[data-tab="calendar"], nav#tabs a[data-tab="library"]').forEach((a) => a.hidden = true);
+    api("/api/me").catch(() => {});   // lets the log note which Fire TV app build connected
     route();
 })();
 </script>

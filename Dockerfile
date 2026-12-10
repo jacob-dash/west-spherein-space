@@ -5,7 +5,8 @@ FROM docker.io/library/python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b684
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1     SPHERE_LOG_STDOUT=1 WESTVIEWER_BIND=0.0.0.0 WESTVIEWER_DATA=/data
 WORKDIR /app
 COPY requirements.txt ./
-RUN pip install -r requirements.txt && rm -rf /root/.cache
+# Every package pinned by hash (requirements.txt), wheels only: nothing unlisted or rebuilt from source gets in.
+RUN pip install --require-hashes --only-binary=:all: -r requirements.txt && rm -rf /root/.cache
 COPY server.py sphere_auth.py sphere_kit.py sphere_pg.py ./
 COPY web ./web
 COPY firetv/WestTV.apk ./firetv/WestTV.apk

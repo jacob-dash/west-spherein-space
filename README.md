@@ -4,14 +4,15 @@
 
 A movie and TV show aggregator for a phone or TV browser, the western sibling of
 [anime](https://anime.spherein.space) and [manga](https://manga.spherein.space). Works the same way:
-one standard-library Python server, the shared warm look, behind the sphere-auth gateway.
+one small Python server (cryptography for the sign-in check, psycopg for PostgreSQL), the shared warm look, behind the
+sphere-auth gateway.
 
 ```
-browser ─► (Cloudflare ─► cloudflared ─► sphere-auth :8700) ─► WestViewer 127.0.0.1:8870
+browser ─► (Cloudflare ─► cloudflared ─► sphere-auth gateway) ─► WestViewer :8870 (k3s, 2 pods)
                                                               ├ Cinemeta (Stremio's public metadata: catalogs, search, episodes)
                                                               ├ TVmaze public schedule (what aired today)
                                                               ├ ppv.st stream list (live sports, 24/7 channels) + ESPN scoreboard (scores)
-                                                              └ list.json / progress.json (your list and history, shared by every device)
+                                                              └ PostgreSQL, database west (your list and history, shared by every device)
 browser ─► embed players (VidLink, VidSrc, 2Embed, VidFast, …) in an iframe, by IMDb or TMDB id
 ```
 
@@ -48,7 +49,7 @@ browser ─► embed players (VidLink, VidSrc, 2Embed, VidFast, …) in an ifram
   5 to 6.5 s to fetch and unpack, the buffer sat at 0 to 3 s and playback stalled and skipped; SD held 9 to
   18 s with no stall. In the TV app a watchdog reads the player's clock: an HD feed that stood still for 10 s
   within two minutes (or stalled three times in five) is swapped for its SD twin, a player frozen for 20 s
-  is loaded again, and server.log gets a line a minute (`[tv] play ev=… q=hd|sd played=… stalled=… low=…`).
+  is loaded again, and the server log gets a line a minute (`[tv] play ev=… q=hd|sd played=… stalled=… low=…`).
 - **Calendar**: episodes of the series on your list or in your history, two weeks back to six ahead.
 - **My list** (`/library?s=list|history`).
 - **TV mode**: the shared `web/tv.js` (a copy of AnimeViewer's master). A cross-origin player can't be
@@ -63,7 +64,7 @@ browser ─► embed players (VidLink, VidSrc, 2Embed, VidFast, …) in an ifram
   clicks the player when nothing is playing yet), ◀ ▶ skip 10 s (30 s when held), ⏪ ⏩ skip 30 s,
   Menu opens Servers/Feeds, and Back exits. Volume goes to the Fire TV. Progress and resume work for every
   server this way, not just the ones that post events. The app adds `WestTV/2` to its user agent only
-  when injection works; server.log notes each app build as it connects (`[tv] app connected: …`).
+  when injection works; the server log notes each app build as it connects (`[tv] app connected: …`).
   Since 1.3 play and pause go through the player's own API where it has one (JW Player, the sports feeds):
   `play()` on its bare video element left it polling the playlist and never fetching a segment, so a game
   started with OK never played. Games now start by themselves. 1.3 also reports the picture size, seconds
@@ -87,7 +88,8 @@ The embed players live in `DEFAULT_PROVIDERS` in `server.py`. They change domain
 ```
 
 Placeholders: `{imdb}` `{tmdb}` `{s}` `{e}` `{t}` (seconds to start at; `startAt=0`/`progress=0` is
-dropped) `{color}`. Both templates must be https. Every 3 hours the server loads each player for a
+dropped) `{color}`; an unknown placeholder becomes empty, the same rule in the page and in the server's check.
+Both templates must be https. Every 3 hours the server loads each player for a
 well-known film and logs `[players] id:ok …`; that only orders the list and colours the dot (the
 viewer's own network loads the player, and some names don't resolve on this PC but do elsewhere).
 
@@ -95,13 +97,16 @@ Tested from this PC on 2026-12-07: **VidLink** plays and reports progress; **Vid
 vidsrc.sh) plays; 2Embed loads slowly; VidFast, VidSrc.cc and MultiEmbed refused the connection here and
 Videasy's name didn't resolve here (they may work on another network); VidSrc.su found no servers.
 
-**Pop-ups:** the embed players carry ads, so every player (and sports feed) is sandboxed by default (no
-pop-ups, no top navigation) and gets no Referer. Many players detect the sandbox and refuse to play: the
-server menu can let one player (or one feed site) out on its own ("Let ... play without it", kept in that
-browser), or turn "Block pop-ups and redirects" off altogether. For a player that never works sandboxed,
-add `"sandbox": false` to its entry in `providers.json`; `"referrer": "origin"` (or `strict-origin`,
-`strict-origin-when-cross-origin`) sends a Referer to one that insists on it. A content blocker in the
-browser (uBlock Origin, or a DNS blocker) is still the practical defence.
+**Pop-ups:** the embed players carry ads, and they get no Referer. Sandboxing them (no pop-ups, no taking the
+page somewhere else) is **off by default**, because most players detect the sandbox and refuse to play. Turn it
+on per browser with "Block pop-ups and redirects" in the server or feed menu; with it on, one player (or one feed
+site) can be let out on its own ("Let ... play without it", kept in that browser). In `providers.json`,
+`"sandbox": true` keeps a player that is known to play sandboxed in the sandbox always (even with the switch
+off), and `"sandbox": false` keeps one out of it always; either way its menu then shows no switch.
+`"referrer": "origin"` (or `strict-origin`, `strict-origin-when-cross-origin`) sends a Referer to a player that
+insists on it. With the sandbox off, an unsandboxed player can open pop-ups and, after a click, send the whole
+tab elsewhere, so a content blocker in the browser (uBlock Origin, or a DNS blocker) is the practical defence.
+The Fire TV app only ever shows west, the spherein.space sign-in and GitHub.
 
 A player's "ended" message only marks an episode watched (and starts the next one) within 3 minutes of
 the end or past 90%; an ad or a broken stream saying "ended" earlier is ignored.
@@ -110,28 +115,42 @@ the end or past 90%; an ad or a broken stream saying "ended" earlier is ignored.
 
 | | |
 | --- | --- |
-| Public | https://west.spherein.space behind the sphere-auth gateway (`enforce`); the site also checks the gateway's `X-Sphere-Auth` header itself (owner GitHub ids from sphere-auth's `allowedGithubIds` and NewsMap's `ADMIN_GITHUB_IDS`). A guest link can browse and watch but sees no list or history and cannot change them |
-| Service | scheduled task **SphereWest** (`scripts/install.ps1`): pythonw runs `server.py --port 8870` at logon and every 5 minutes if it is not running, and again a minute after a crash |
-| Tunnel | the shared script in auth-spherein-space: `npm run tunnel-add -- west.spherein.space` (or `node scripts/tunnel-add.mjs remove west.spherein.space`; one ingress rule + DNS record; every other hostname is probed before and after, and the ingress is restored if any got worse) |
-| Status | `west` entry in Nova's `config.json` `services` (status.spherein.space, Nova's repair loop) |
+| Public | https://west.spherein.space behind the sphere-auth gateway (`enforce`); the site also checks the gateway's v2 `X-Sphere-Auth` assertion itself, pinned to its own hostname, and only the owner's GitHub ids pass (sphere-auth's `allowedGithubIds`; NewsMap's `ADMIN_GITHUB_IDS` only when that config can't be read). Guest links and People are refused (the site has no guest mode) |
+| Service | the k3s cluster since 2026-12-09: Deployment `sphere/west`, 2 replicas, built and applied by `scripts/apply-west.sh` in `sphere-server/k8s` (manifest `apps/west/west.yaml`). The Windows task **SphereWest** (`scripts/install.ps1`) is the disabled rollback copy (`cutover-west.ps1 -Rollback`) |
+| Tunnel | the shared script in auth-spherein-space: `npm run tunnel-add -- west.spherein.space` (or `node scripts/tunnel-add.mjs remove west.spherein.space`) |
+| Status | the site's own entry in `sphere.config.json` (`health`, status group `media`); Nova checks `/healthz` through the gateway |
 
-Restart: stop the pythonw process running this `server.py`, then `schtasks /Run /TN SphereWest`.
+Logs: `sk -n sphere logs -l app=west --tail 200` (the TV's `[tv] play` lines too). Deploy a change: commit, then
+`bash scripts/apply-west.sh` inside the sphere distro (rolling, no gap). On Windows (rollback copy), restart with
+`~/.claude/sphere-restart.ps1 -Task SphereWest -Port 8870`, never by killing it and running the task at once.
 
-Python 3.10+, standard library only:
+Python 3.10+ with `pip install -r requirements.txt` (every package pinned by hash; the image installs it with
+`--require-hashes`):
 
 ```
 python server.py                            # http://127.0.0.1:8870, for https://west.spherein.space
-python server.py --port 8871 --no-checks    # a test copy (set WESTVIEWER_DATA to keep its list apart)
+python server.py --port 8871 --no-checks    # a test copy (with SPHERE_PG=off and WESTVIEWER_DATA=<empty folder>
+                                            #   it keeps its list in JSON files there instead of PostgreSQL)
+python server.py --import-legacy <dir>      # one-time import of list.json / progress.json into PostgreSQL
 ```
 
-- Requests from loopback with `Host: 127.0.0.1:<port>` (or `localhost:<port>`) and none of the headers
-  Cloudflare or the gateway add (`Cf-*`, `X-Forwarded-*`, `X-Sphere-Auth`) need no sign-in (for tests on
-  this PC). A GET/HEAD with a body, or any chunked request, is refused with 400 and the connection closed.
-- State lives in `%LOCALAPPDATA%\WestViewer\` (`list.json`, `progress.json`, `providers.json`,
-  `server.log`, rotated past 2 MB); `WESTVIEWER_DATA` overrides that folder. A state file that does not
-  parse at start is kept as `<name>.bad-<time>` and logged.
-- The Fire TV app's signing key (`firetv-sign.keystore`) and its password (`firetv-sign.pass`) are in
-  that folder too, never in the repository; `firetv/build.sh` signs with them.
-- The app page's CSP allows its inline script by hash (worked out from `index.html` on every change) and
-  frames from any https origin (the players and YouTube). Nothing is relayed through the server: posters
-  and backdrops load from metahub / TVmaze directly.
+- Requests from loopback with `Host: 127.0.0.1:<port>` (or `localhost:<port>`), none of the headers Cloudflare or
+  the gateway add (`Cf-*`, `X-Forwarded-*`, `X-Sphere-Auth`) and no sign of coming from another site's page
+  (`Origin`, `Sec-Fetch-Site`) count as the owner on this PC. Changes made that way (POST) also need
+  `X-West-Token` with the token from `local-token.txt` in the data folder (owner-only; in the pod the secret
+  `west-local-token`, reached through `sk -n sphere port-forward svc/west 8870`). A GET/HEAD with a body, any
+  chunked request, or a `Content-Length` that is not plain digits is refused with 400 and the connection closed.
+- Data: list and progress in PostgreSQL (`list_items`, `progress`, one row per title; each save reads and locks
+  only its own row). `%LOCALAPPDATA%\WestViewer\` (or `WESTVIEWER_DATA`) keeps `providers.json`, `local-token.txt`
+  and, on Windows, `server.log` (rotated past 2 MB); the old `*.before-postgres.json` files are kept there.
+- A save made while Cinemeta is down still goes through, with the title name and pictures stored before (or the
+  bare id until the next save). Calendar and Continue watching wait at most 15 s and 10 s for title lookups (the
+  late ones come from the copy kept from before), on their own thread pool, so search and sports never queue
+  behind them; scores wait at most 6 s.
+- At most 128 connections are served at once; past that a new one gets a bare 503.
+- The Fire TV app's signing key (`firetv-sign.keystore`) and its password (`firetv-sign.pass`) are in that folder
+  too, never in the repository; `firetv/build.sh` signs with them and restricts both to the current account on
+  every build. The app does not allow Android backups of its data (sign-in cookie).
+- The app page's CSP allows its inline script by hash (worked out from `index.html` on every change) and frames
+  from any https origin (the players and YouTube). Nothing is relayed through the server: posters and backdrops
+  load from metahub / TVmaze directly.
