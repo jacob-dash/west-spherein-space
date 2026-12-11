@@ -17,6 +17,9 @@
 <link rel="preconnect" href="https://images.metahub.space">
 <title>West</title>
 <style>
+/* Guests (guest links, People) browse and watch; the owner's list, progress and calendar are not theirs. */
+html.guest #listBtn, html.guest #seenBtn, html.guest #pSeen, html.guest #cont,
+html.guest [data-tab="calendar"], html.guest [data-tab="library"] { display: none !important; }
 /* The spherein.space look (AnimeViewer / Manga): charcoal, off-white and terracotta. */
 :root {
     --bg: #1b1a18; --surface: #22211e; --surface-2: #2a2926; --surface-3: #33312d; --border: #3a3834; --border-strong: #4a4742;
@@ -1349,7 +1352,8 @@ function leave() {
 
 // ---------- start ----------
 (async () => {
-    api("/api/me").catch(() => {});   // lets the log note which Fire TV app build connected
+    // Also lets the log note which Fire TV app build connected.
+    api("/api/me").then((r) => document.documentElement.classList.toggle("guest", !!r.guest)).catch(() => {});
     route();
 })();
 </script>
