@@ -396,14 +396,21 @@ def allowed_ids():
 
 
 def sphere_user(token, hostname):
-    """The owner, when the gateway vouches for them on `hostname` (this site's own public name). Guest links and
-    People are refused by the verifier (no guests=True), and the gateway does not offer them for this site."""
+    """Who the gateway vouches for on `hostname` (this site's own public name). Guest links and People are signed
+    with the owner's id and carry "guest" in amr: they may browse and watch, never see or change the owner's list,
+    progress, history or calendar (see GUEST_EMPTY and the POST branch in handle_route)."""
     if not token:
         return None
-    p = sphere_identity(token, None, expect_host=hostname)
+    p = sphere_identity(token, None, guests=True, expect_host=hostname)
     if not p or str(p.get("sub")) not in allowed_ids():
         return None
-    return {"id": str(p["sub"]), "login": str(p.get("login") or "")}
+    amr = p.get("amr") if isinstance(p.get("amr"), list) else []
+    return {"id": str(p["sub"]), "login": str(p.get("login") or ""), "guest": "guest" in amr}
+
+
+# What a guest gets instead of the owner's own data.
+GUEST_EMPTY = {"/api/continue": {"items": []}, "/api/calendar": {"items": []}, "/api/library": {"list": [], "history": []}}
+GUEST_STATE = {"listed": False, "seen": [], "s": None, "e": None, "t": 0, "d": 0}
 
 
 # ------------------------------------------------------------ Cinemeta ----
@@ -1374,6 +1381,11 @@ class Handler(BaseHTTPRequestHandler):
             data = self.body()
             if user.get("local") and not self.local_token_ok():
                 raise Problem(403, f"A change made on this PC needs the {LOCAL_TOKEN_HEADER} header (the token is in local-token.txt in the data folder).")
+            if user.get("guest"):
+                # The player reports progress as it plays: take it and keep nothing. Everything else is refused.
+                if path == "/api/progress":
+                    return self.json(200, {})
+                raise Problem(403, "Guests can browse and watch; lists and progress are the owner's.")
             kind, mid = data.get("type"), data.get("id")
             if kind not in TYPES or not isinstance(mid, str) or not IMDB.fullmatch(mid):
                 raise Problem(400, "Unknown title")
@@ -1400,7 +1412,9 @@ class Handler(BaseHTTPRequestHandler):
                 name = CONTROL.sub("", tv.group(0))[:80]
                 TV_SEEN.add(tv.group(0))
                 log(f"[tv] app connected: {name}" + ("" if "WestTV/" in name else " (no player remote controls)"))
-            return self.json(200, {"local": bool(user.get("local"))})
+            return self.json(200, {"local": bool(user.get("local")), "guest": bool(user.get("guest"))})
+        if user.get("guest") and path in GUEST_EMPTY:
+            return self.json(200, GUEST_EMPTY[path])
         if path == "/api/tvstat":
             # The Fire TV app's watchdog on a live feed (sportsWatch in index.html): seconds played and stalled since
             # its last note, the lowest buffer, the picture size, frames dropped, and what it did about it.
@@ -1433,7 +1447,7 @@ class Handler(BaseHTTPRequestHandler):
             if kind not in TYPES or not IMDB.fullmatch(mid):
                 raise Problem(400, "Unknown title")
             m = meta(kind, mid, one("refresh") == "1")
-            return self.json(200, {**m, "state": state_of(mid)})
+            return self.json(200, {**m, "state": GUEST_STATE if user.get("guest") else state_of(mid)})
         if path == "/api/airing":
             return self.json(200, {"items": airing()})
         if path == "/api/sports":
