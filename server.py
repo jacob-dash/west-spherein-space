@@ -115,7 +115,7 @@ if not (_console(sys.stdout) and _console(sys.stderr)) and not os.environ.get("S
 
 sys.path.insert(0, str(ROOT))
 from sphere_auth import identity as sphere_identity  # noqa: E402
-from sphere_kit import health, write_json  # noqa: E402
+from sphere_kit import build_info, health, write_json  # noqa: E402
 import sphere_pg  # noqa: E402
 
 WEB = ROOT / "web"
@@ -1445,9 +1445,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/healthz":
             ok = DB.health()
             if not ok:
-                return self.json(503, health(False, error="database unavailable"))
+                return self.json(503, health(False, error="database unavailable", build=build_info(ROOT)))
             problem = page_problem()   # still 200: the pods can serve, the page itself is broken
-            return self.json(200, health(not problem, **({"problems": [problem]} if problem else {})))
+            return self.json(200, health(not problem, **({"problems": [problem]} if problem else {}),
+                                         build=build_info(ROOT)))
         if path in OPEN and method != "POST":
             return self.file(*OPEN[path], *(("no-cache",) if path == "/tv.js" else ()))
         user = self.who()
