@@ -123,8 +123,11 @@ OPEN = {   # served without a session
     "/manifest.json": (WEB / "manifest.json", "application/manifest+json"),
     "/icon.svg": (WEB / "icon.svg", "image/svg+xml"),
     "/tv.js": (WEB / "tv.js", "text/javascript"),
+    "/sphere-ui.css": (WEB / "sphere-ui.css", "text/css"),   # shared theme tokens (auth-spherein-space/clients)
+    "/sphere-media.css": (WEB / "sphere-media.css", "text/css"),   # browse UI shared with anime, manga and west
     "/tv.apk": (ROOT / "firetv" / "WestTV.apk", "application/vnd.android.package-archive"),   # the Fire TV app (no secrets in it)
 }
+REVALIDATE = {"/tv.js", "/sphere-ui.css", "/sphere-media.css"}   # change with the page: always asked again (ETag), never stale
 HEADERS = {
     "X-Robots-Tag": "noindex, nofollow",
     "X-Content-Type-Options": "nosniff",
@@ -1450,7 +1453,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(200, health(not problem, **({"problems": [problem]} if problem else {}),
                                          build=build_info(ROOT)))
         if path in OPEN and method != "POST":
-            return self.file(*OPEN[path], *(("no-cache",) if path == "/tv.js" else ()))
+            return self.file(*OPEN[path], *(("no-cache",) if path in REVALIDATE else ()))
         user = self.who()
         if path == "/login" and method != "POST" and user:   # where the gateway's sign-in comes back, as on manga and anime
             return self.send(303, extra={"Location": "/"})
