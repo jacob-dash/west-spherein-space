@@ -39,7 +39,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait as futures_wait
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -297,11 +297,65 @@ class TTLCache:
             self.data[key] = (time.time(), value)
 
 
+class BoundedPool:
+    """A thread pool whose backlog is capped. Past `cap` jobs waiting or running, submit() fails fast (the
+    future carries Upstream "busy", which every caller already treats as a source that did not answer), and a
+    job that waited longer than `max_wait` seconds for a worker is dropped unrun (Upstream "expired"): whoever
+    asked has stopped waiting by then, so a burst cannot pile up lookups nobody will read."""
+
+    def __init__(self, workers, cap, max_wait, name):
+        self.cap, self.max_wait, self.name = cap, max_wait, name
+        self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=name)
+        self.lock, self.pending, self.refused, self.expired, self.said = threading.Lock(), 0, 0, 0, 0.0
+
+    def submit(self, fn, *args, **kw):
+        with self.lock:
+            if self.pending >= self.cap:
+                self.refused += 1
+                self._note("busy")
+                f = Future()
+                f.set_exception(Upstream(f"{self.name}: busy"))
+                return f
+            self.pending += 1
+        queued = time.monotonic()
+
+        def run():
+            if time.monotonic() - queued > self.max_wait:
+                with self.lock:
+                    self.expired += 1
+                    self._note("expired")
+                raise Upstream(f"{self.name}: expired in queue")
+            return fn(*args, **kw)
+
+        try:
+            f = self.executor.submit(run)
+        except BaseException:
+            with self.lock:
+                self.pending -= 1
+            raise
+        f.add_done_callback(self._done)
+        return f
+
+    def _done(self, _f):
+        with self.lock:
+            self.pending -= 1
+
+    def _note(self, what):   # under self.lock; one log line per 30 s at most
+        now = time.monotonic()
+        if now - self.said > 30:
+            self.said = now
+            log(f"[pool] {self.name} {what}: {self.pending} pending (cap {self.cap}); refused {self.refused}, expired {self.expired} so far")
+
+
 cache = TTLCache()
 # Two pools, so a calendar or Continue watching that looks up dozens of titles never queues search, the TV
-# schedule or the sports scores behind it.
-pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="meta")
-bulk = ThreadPoolExecutor(max_workers=4, thread_name_prefix="bulk")
+# schedule or the sports scores behind it. Both are capped: meta takes a search (2 jobs), the TV schedule (4)
+# and the live scores (one per game on now) from many requests at once; bulk takes two full calendars (80 titles
+# each) before it refuses, and a refused or expired title falls back to the cached copy in gather().
+# max_wait: meta's callers wait at most ~20 s (a fetch's own timeout); bulk keeps late lookups a minute, since
+# they fill the cache for the next Continue watching / Calendar.
+pool = BoundedPool(workers=8, cap=64, max_wait=20, name="meta")
+bulk = BoundedPool(workers=4, cap=160, max_wait=60, name="bulk")
 
 
 def gather(jobs, seconds, fallback=lambda _key: None):
