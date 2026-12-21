@@ -1499,6 +1499,8 @@ class Handler(BaseHTTPRequestHandler):
             if origin is not None and urlsplit(origin).netloc.lower() != host:
                 self.close_connection = True
                 return self.json(403, {"error": "forbidden"})
+        elif path == "/livez":   # the process answers (the cluster's liveness probe): never the database's state
+            return self.json(200, health(True))
         elif path == "/healthz":
             ok = DB.health()
             if not ok:
