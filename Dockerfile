@@ -7,7 +7,7 @@ WORKDIR /app
 COPY requirements.txt ./
 # Every package pinned by hash (requirements.txt), wheels only: nothing unlisted or rebuilt from source gets in.
 RUN pip install --require-hashes --only-binary=:all: -r requirements.txt && rm -rf /root/.cache
-COPY server.py sphere_auth.py sphere_kit.py sphere_pg.py ./
+COPY server.py sphere_auth.py sphere_errors.py sphere_kit.py sphere_pg.py ./
 COPY web ./web
 COPY firetv/WestTV.apk ./firetv/WestTV.apk
 RUN python -m compileall -q /app
