@@ -22,10 +22,12 @@ PostgreSQL. This repo is PUBLIC. Machine-specific facts (paths, secrets, tasks) 
 - Roll back to the Windows copy: `scripts/cutover-west.ps1 -Rollback` in the same kit (`scripts/install.ps1` here
   registers the Windows fallback task).
 - `/healthz` includes the database, the blank-page check and `build`.
+- Unhandled errors and 500s are recorded in the table `sphere_errors` (`ERRORS` in `server.py`; a new `/api` path goes
+  in `ERROR_ROUTES`). Test: `SPHERE_TEST_DATABASE_URL=<throwaway db> python scripts/test_errors.py`.
 
 ## Never
 
-- Never edit `sphere_auth.py`, `sphere_kit.py` or `web/tv.js`: they are generated from the gateway repo's
+- Never edit `sphere_auth.py`, `sphere_errors.py`, `sphere_kit.py` or `web/tv.js`: they are generated from the gateway repo's
   `clients/` and checked for drift. Change them there and sync.
 - `sphere_pg.py` is the same file in manga, west and anime: change one, copy it to the other two. Use
   `KV.change_one` for a one-key save; `KV.change` locks the whole table.
