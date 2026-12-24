@@ -302,6 +302,21 @@ test("More like this comes from the catalogue", async () => {
     tab = await device();
     await tab.open("/movie/tt0107290");   // Jurassic Park (the stand-in source calls every film "A Film")
     await tab.shows("The Lost World: Jurassic Park");
+    assert.match(await tab.run(`document.querySelector("#similar").innerText`), /TVmaze.*Wikipedia.*CC BY-SA/s);
+});
+
+test("an end without a time does not open the way for the start", async () => {
+    tab = await device();
+    await tab.open(FILM);
+    await tab.plays(1800, 6000, "pause");
+    await until("the place", async () => place(await film(), "movie") === 1800);
+    await tab.reload();
+    await tab.plays(3, 6000);
+    await tab.plays(undefined, 6000, "ended");   // an advertisement's end, say
+    await tab.plays(4, 6000, "pause");
+    await tab.run(`outbox.settle()`);
+    await sleep(500);
+    assert.equal(place(await film(), "movie"), 1800);
 });
 
 test("TV remote: resume from Continue, and the player is taken to the place", async () => {

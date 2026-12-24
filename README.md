@@ -128,7 +128,8 @@ python scripts/build_catalogue.py <folder> --check
 
 Sources: [TVmaze](https://www.tvmaze.com) and [Wikipedia](https://en.wikipedia.org) (both
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), [Wikidata](https://www.wikidata.org) (CC0).
-`catalogue.bin` is under CC BY-SA 4.0. The word model `search_model.bin` is minishlab/potion-base-8M (MIT).
+`catalogue.bin` is under CC BY-SA 4.0. The word model `search_model.bin` is minishlab/potion-base-8M (MIT). Both are
+credited, with the licence texts or links, in [`NOTICE.md`](NOTICE.md).
 
 ## Players
 

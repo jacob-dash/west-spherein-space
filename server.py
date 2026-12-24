@@ -613,39 +613,56 @@ def search(q):
 def _catalogue():
     try:
         return discover.Catalogue()
-    except (OSError, ValueError, KeyError) as e:
+    except Exception as e:   # noqa: BLE001 - a damaged file can fail in any way, and the site runs without it
         log(f"[discover] off: {type(e).__name__}: {e}")
         return None
 
 
 CATALOGUE = _catalogue()
-scan_lock = threading.Lock()   # a search reads every vector (0.2 s of CPU): one at a time
+SCANS = 4   # a search reads every vector (0.2 s of CPU): one at a time, three may wait, the next hear it is busy
+scan_room, scan_lock = threading.BoundedSemaphore(SCANS), threading.Lock()
+
+
+def scan(*args):
+    if not scan_room.acquire(blocking=False):
+        raise Problem(503, "Busy. Try again in a moment.")
+    try:
+        with scan_lock:
+            return CATALOGUE.find(*args)
+    finally:
+        scan_room.release()
 
 
 def about(q):
     """Titles that fit what was typed by their story. Nothing for a single word: that is a name, and Cinemeta's job."""
-    if CATALOGUE is None or len(set(discover.words(q))) < 2:
+    if CATALOGUE is None or sum(not w.isdigit() for w in set(discover.words(q))) < 2:
         return []
-
-    def run():
-        with scan_lock:
-            return CATALOGUE.find(q, 24)
-    return cache.get(("about", q.lower()), 6 * 3600, run)
+    return cache.get(("about", q.lower()), 6 * 3600, lambda: scan(q, 24))
 
 
 def like(kind, mid):
-    """Titles like this one: from the file, else (newer than the file) by its description, else its genre's popular ones."""
+    """{"items": titles like this one, "open": whether they come from the file}: its neighbours there, else (newer than
+    the file) by its description, else its genre's popular ones."""
+    def from_file():
+        if (found := CATALOGUE.like(mid)) is not None:
+            return found
+        m = meta(kind, mid)
+        if len(m.get("text") or "") <= 60:
+            return []
+        return [c for c in scan(f"{', '.join(m.get('genres') or [])}. {m['text'][:1500]}", 25, False) if c["id"] != mid][:24]
+
     def run():
         if CATALOGUE is not None:
-            if (found := CATALOGUE.like(mid)) is not None:
-                return found
-            m = meta(kind, mid)
-            if len(m.get("text") or "") > 60:
-                with scan_lock:
-                    return [c for c in CATALOGUE.find(f"{', '.join(m.get('genres') or [])}. {m['text'][:1500]}", 25, False) if c["id"] != mid][:24]
+            try:
+                if found := from_file():
+                    return {"items": found, "open": True}
+            except (Problem, Upstream):
+                raise
+            except Exception as e:   # noqa: BLE001 - damage inside the file, or no word model
+                log(f"[discover] like {mid}: {type(e).__name__}: {str(e)[:160]}")
         genre = next((g for g in meta(kind, mid).get("genres") or [] if g in SERIES_GENRES), "")
-        return [c for c in catalog(kind, "popular", genre) if c["id"] != mid][:24]
-    return cache.get(("like", mid), 24 * 3600, run)
+        return {"items": [c for c in catalog(kind, "popular", genre) if c["id"] != mid][:24], "open": False}
+    return cache.get(("like", kind, mid), 24 * 3600, run)
 
 
 def iso_ts(text):
@@ -1207,7 +1224,8 @@ def places(kind, doc, m):
         heard[unit] = max(p["at"], heard.get(unit, 0))
     now = now_ms()
     ages = {unit: now - heard[unit] for unit in sorted(heard, key=heard.get, reverse=True)[:30]}
-    return {"up": up, "places": kept, "ages": ages}
+    # Without the episode list nobody can say what comes next: "up" is left out, and the page works it out.
+    return {**({"up": up} if m or kind == "movie" else {}), "places": kept, "ages": ages}
 
 
 def continue_watching():
@@ -1787,7 +1805,7 @@ class Handler(BaseHTTPRequestHandler):
             kind, mid = one("type"), one("id")
             if kind not in TYPES or not IMDB.fullmatch(mid):
                 raise Problem(400, "Unknown title")
-            return self.json(200, {"items": like(kind, mid)})
+            return self.json(200, like(kind, mid))
         if path == "/api/meta":
             kind, mid = one("type"), one("id")
             if kind not in TYPES or not IMDB.fullmatch(mid):
