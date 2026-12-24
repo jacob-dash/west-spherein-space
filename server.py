@@ -12,7 +12,8 @@ replace without touching the code. The page switches between them, and the
 players that report the playback position (postMessage) keep your place.
 
 Your list, what you have watched and where you stopped are kept in PostgreSQL (database
-west, tables list_items and progress; sphere_pg.py), so the phone and the TV share them.
+west, tables list_items and watch; sphere_pg.py), so the phone and the TV share them. The
+rules for places, watched marks and watching again are in watch_state.py and docs/progress.md.
 
 It listens on loopback (0.0.0.0 in the cluster, --bind). The Cloudflare Tunnel sends
 west.spherein.space through the sphere-auth gateway, whose X-Sphere-Auth header says who
@@ -118,6 +119,7 @@ from sphere_auth import identity as sphere_identity  # noqa: E402
 from sphere_errors import Errors  # noqa: E402
 from sphere_kit import build_info, health, write_json  # noqa: E402
 import sphere_pg  # noqa: E402
+import watch_state  # noqa: E402
 
 WEB = ROOT / "web"
 OPEN = {   # served without a session
@@ -490,7 +492,7 @@ def sphere_user(token, hostname):
 
 # What a guest gets instead of the owner's own data.
 GUEST_EMPTY = {"/api/continue": {"items": []}, "/api/calendar": {"items": []}, "/api/library": {"list": [], "history": []}}
-GUEST_STATE = {"listed": False, "seen": [], "s": None, "e": None, "t": 0, "d": 0}
+GUEST_STATE = {"listed": False, "seen": [], "up": None, "places": {}, "s": None, "e": None, "t": 0, "d": 0}
 
 
 # ------------------------------------------------------------ Cinemeta ----
@@ -953,12 +955,85 @@ def check_providers_once():
 
 # In PostgreSQL since 2026-12-09 (list.json / progress.json before; tables list_items and progress, one row per title).
 DB = sphere_pg.Db("west", ROOT, [sphere_pg.kv_table_sql("list_items") + "; " + sphere_pg.kv_table_sql("progress"),
-                                 sphere_pg.kv_table_sql("page_reports")],
+                                 sphere_pg.kv_table_sql("page_reports"), sphere_pg.kv_table_sql("watch")],
                   lambda text: Problem(503, text), log, STATE)
 my_list = sphere_pg.KV(DB, "list_items", "list.json")   # id -> {type, name, poster, year, at}
-progress = sphere_pg.KV(DB, "progress", "progress.json")   # id -> {type, name, poster, bg, s, e, t, d, at, seen: {"s:e"|"movie": ts}, hidden}
-DONE_AT = 0.9
-ENDED_WITHIN = 180
+progress = sphere_pg.KV(DB, "progress", "progress.json")   # the document of before December 2026, see WatchStore
+
+
+class WatchStore:
+    """id -> {type, name, poster, bg, year, and the fields of watch_state.py}, in the table `watch`.
+
+    The table `progress` of the version before gets the old fields in the same transaction, so that version can be
+    put back at any time and goes on from there. Both rows then carry the same updated_at; when they differ, the old
+    version wrote last (before this one existed, during a rollout, after a rollback) and what it changed is taken
+    in. That is the whole migration: nothing runs at start and nothing is deleted."""
+
+    def __init__(self, db, old):
+        self.db, self.old, self.files = db, old, sphere_pg.KV(db, "watch", "watch.json")
+
+    @staticmethod
+    def _load(new, old, foreign, wrote=None):
+        doc = new if new is not None else watch_state.blank()
+        if old and (foreign or new is None):
+            doc = watch_state.adopt_old(doc, old, wrote)
+            doc.update({k: old[k] for k in ("type", "name", "poster", "bg", "year") if old.get(k)})
+        return doc
+
+    @staticmethod
+    def _old(doc):
+        return {**{k: doc.get(k) or "" for k in ("type", "name", "poster", "bg", "year")}, **watch_state.to_old(doc)}
+
+    def get(self, key):
+        """The document, or None."""
+        if not self.db.enabled:
+            new, old = self.files.get(key), self.old.get(key)
+            return self._load(new, old, False) if new or old else None
+        return self._read(" where coalesce(w.key, p.key) = %s", (key,)).get(key)
+
+    def all(self):
+        if not self.db.enabled:
+            new, old = self.files.all(), self.old.all()
+            return {k: self._load(new.get(k), old.get(k), False) for k in {**old, **new}}
+        return self._read("", ())
+
+    def _read(self, where, args):
+        with self.db.conn() as c:
+            rows = c.execute("select coalesce(w.key, p.key), w.value, p.value, w.updated_at is distinct from p.updated_at, "
+                             "(extract(epoch from p.updated_at) * 1000)::bigint "
+                             "from watch w full join progress p on p.key = w.key" + where, args).fetchall()
+        return {row[0]: self._load(*row[1:]) for row in rows}
+
+    def change(self, key, fn):
+        """fn(doc) changes one title's document (a blank one when there is none) and returns a result."""
+        if not self.db.enabled:
+            def go(new):
+                doc = self._load(dict(new) or None, self.old.get(key), False)
+                result = fn(doc)
+                new.clear()
+                if doc.get("type"):
+                    new.update(doc)
+                    self.old.put(key, self._old(doc))
+                return result
+            return self.files.change_one(key, go)
+        with self.db.conn() as c:
+            # One change of a title at a time, also its very first one (there is no row to lock yet).
+            c.execute("select pg_advisory_xact_lock(%s, hashtext(%s))", (self.files.key_lock, key))
+            old = c.execute("select value, updated_at, (extract(epoch from updated_at) * 1000)::bigint "
+                            "from progress where key = %s for update", (key,)).fetchone()
+            new = c.execute("select value, updated_at from watch where key = %s", (key,)).fetchone()
+            doc = self._load(new and new[0], old and old[0], bool(old and new and old[1] != new[1]),
+                             old and old[2])
+            result = fn(doc)
+            if doc.get("type"):   # else nothing is known of this title and nothing was put in
+                for table, value in (("progress", self._old(doc)), ("watch", doc)):
+                    c.execute(f"insert into {table} (key, value, updated_at) values (%s, %s, now()) on conflict (key) "
+                              "do update set value = excluded.value, updated_at = excluded.updated_at",
+                              (key, sphere_pg.Jsonb(value)))
+            return result
+
+
+watch = WatchStore(DB, progress)
 
 
 def _record_error(sql, params):
@@ -989,7 +1064,7 @@ def title_info(kind, mid):
         return m, summary_of(m)
     except Upstream as e:
         log(f"[save] {mid}: {e}; saved with the stored summary")
-        old = progress.get(mid) or my_list.get(mid) or {}
+        old = watch.get(mid) or my_list.get(mid) or {}
         return None, {"type": kind, "name": str(old.get("name") or mid), "poster": old.get("poster") or "",
                       "bg": old.get("bg") or "", "year": old.get("year") or ""}
 
@@ -1003,89 +1078,96 @@ def set_listed(kind, mid, on):
     return {"ok": True, "listed": on}
 
 
-def record(kind, mid, s, e, t, d, ended):
-    """Where playback is; past 90% (or "ended" within the last 3 minutes) it counts as watched.
-    A player saying "ended" anywhere else (an ad, a trailer, a broken stream) is not believed."""
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def unit_of(kind, s, e):
+    return "movie" if kind == "movie" else f"{s}:{e}"
+
+
+def when(age=0):
+    """The server's time of something that happened `age` ms ago. A page sends how long ago, never its clock's time:
+    clocks differ between devices, and a report can wait in the page's outbox for days."""
+    return now_ms() - int(min(max(age, 0), 60 * 86400_000))
+
+
+def record(kind, mid, s, e, t=0, d=0, ended=False, opened=False, at=None, sid="", n=0):
+    """A player was opened, or where playback is (watch_state.py has the rules)."""
     _, summary = title_info(kind, mid)
-    key = "movie" if kind == "movie" else f"{s}:{e}"
-    done = bool(d) and (t / d >= DONE_AT or (bool(ended) and d - t <= ENDED_WITHIN))
+    unit, stamp = unit_of(kind, s, e), {"at": at or now_ms(), "sid": sid, "n": n}
 
-    def go(entry):
-        entry.setdefault("seen", {})
-        entry.update(summary)
-        length = d
-        if not length and (entry.get("s"), entry.get("e")) == (s, e):   # opened again: keep the length it knew
-            length = entry.get("d", 0)
-        entry.update({"s": s, "e": e, "t": round(t, 1), "d": round(length, 1), "at": int(time.time()), "hidden": False})
-        if done:
-            entry["seen"][key] = int(time.time())
-            entry["t"] = 0
-        return list(entry["seen"])
-    return {"ok": True, "done": done, "seen": progress.change_one(mid, go)}
+    def go(doc):
+        doc.update(summary)
+        watch_state.apply(doc, {"do": "open", "unit": unit, **stamp} if opened else
+                          {"do": "play", "unit": unit, "t": round(t, 1), "d": round(d, 1), "ended": ended, **stamp})
+        return {"ok": True, "done": watch_state.done(doc, unit), "seen": list(doc["seen"])}
+    return watch.change(mid, go)
 
 
-def set_seen(kind, mid, s, e, on, upto=False):
+def set_seen(kind, mid, s, e, on, upto=False, at=None):
     """Mark one episode (or the movie) watched or not; `upto` also marks every aired episode before it (needs the
     episode list: with the source down only the one episode is marked)."""
     m, summary = title_info(kind, mid)
-    keys = ["movie"] if kind == "movie" else [f"{s}:{e}"]
+    units = [unit_of(kind, s, e)]
     if kind == "series" and upto and m:
-        keys = [f"{x['s']}:{x['e']}" for x in m.get("episodes", []) if x["s"] > 0 and (x["s"], x["e"]) <= (s, e) and aired(x)] or keys
+        units = [unit_of(kind, x["s"], x["e"]) for x in m.get("episodes", [])
+                 if x["s"] > 0 and (x["s"], x["e"]) <= (s, e) and aired(x)] or units
 
-    def go(entry):
-        if not entry:
-            entry.update({"seen": {}, "t": 0, "d": 0})
-        entry.update(summary)
-        seen = entry.setdefault("seen", {})
-        for k in keys:
-            if on:
-                seen[k] = int(time.time())
-            else:
-                seen.pop(k, None)
-        if on and kind == "series":
-            entry.update({"s": s, "e": e, "t": 0, "d": 0})
-        entry["at"], entry["hidden"] = int(time.time()), False
-        return list(seen)
-    return {"ok": True, "seen": progress.change_one(mid, go)}
+    def go(doc):
+        doc.update(summary)
+        watch_state.apply(doc, {"do": "seen" if on else "unseen", "units": units, "at": at or now_ms()})
+        return {"ok": True, "seen": list(doc["seen"]), **places(kind, doc, m)}
+    return watch.change(mid, go)
 
 
 def hide(mid):
-    def go(entry):
-        if entry:
-            entry["hidden"] = True
-    progress.change_one(mid, go)
+    watch.change(mid, lambda doc: watch_state.apply(doc, {"do": "hide", "at": max(now_ms(), doc["at"])}))
     return {"ok": True}
 
 
-def next_up(entry, eps, now):
-    """(episode to play, how many aired unseen after the last watched one) for a series, or (None, 0)."""
-    seen = entry.get("seen") or {}
-    regular = [x for x in eps if x["s"] > 0]
-    last = max(((x["s"], x["e"]) for x in regular if f"{x['s']}:{x['e']}" in seen), default=None)
-    cur = (entry.get("s"), entry.get("e"))
-    if cur[0] and f"{cur[0]}:{cur[1]}" not in seen:   # opened, not finished: that one again
-        here = next((x for x in regular if (x["s"], x["e"]) == cur), None)
-        if here:
-            return here, 0   # the count is of new episodes only
-    after = [x for x in regular if (last is None or (x["s"], x["e"]) > last) and f"{x['s']}:{x['e']}" not in seen]
-    ready = [x for x in after if aired(x, now)]
-    fresh = sum(1 for x in ready if now - x["at"] < 8 * 86400)
-    return (ready[0], fresh) if ready else (None, 0)
+def next_up(doc, eps, now):
+    """(episode to play, how many aired this week after the last watched one) for a series, or (None, 0)."""
+    known = {unit_of("series", x["s"], x["e"]): x for x in eps}
+    out = [unit for unit, x in known.items() if x["s"] > 0 and aired(x, now)]
+    # An extra (season 0) is offered only while it is under way; "opened" alone is enough for a regular episode.
+    can = [unit for unit, x in known.items() if x["s"] > 0 or watch_state.place(doc, unit)[0]]
+    unit = watch_state.up_next(doc, out, can)
+    if not unit:
+        return None, 0
+    fresh = 0
+    if not (doc["last"] and doc["last"]["unit"] == unit):   # the count is of new episodes only
+        fresh = sum(1 for u in out[out.index(unit):] if now - known[u]["at"] < 8 * 86400 and not watch_state.watched(doc, u))
+    return known[unit], fresh
+
+
+def places(kind, doc, m):
+    """What a title page needs to know: {"up": what its main button plays, "places": {unit: [seconds, length]}}."""
+    kept = {unit: [t, d] for unit in doc["pos"] for t, d in [watch_state.place(doc, unit)] if t}
+    up = None
+    if kind == "movie":
+        t, d = watch_state.place(doc, "movie")
+        up = {"s": 0, "e": 0, "t": t, "d": d}
+    elif m and (ep := next_up(doc, m.get("episodes", []), time.time())[0]):
+        t, d = watch_state.place(doc, unit_of(kind, ep["s"], ep["e"]))
+        up = {"s": ep["s"], "e": ep["e"], "t": t, "d": d}
+    return {"up": up, "places": kept}
 
 
 def continue_watching():
     now, out = time.time(), []
-    data = progress.snapshot()
-    entries = sorted(((k, v) for k, v in data.items() if not v.get("hidden")), key=lambda kv: -kv[1].get("at", 0))[:40]
+    entries = sorted(((k, v) for k, v in watch.all().items() if v.get("type") and not watch_state.hidden(v)),
+                     key=lambda kv: -kv[1]["at"])[:40]
     # At most ~10 s on a cold cache: a title whose lookup is late uses the copy kept from before (or waits for next time).
     series = gather({k: bulk.submit(meta, "series", k) for k, v in entries if v.get("type") == "series"}, 10,
                     lambda k: cache.peek(("meta", "series", k)))
     for mid, v in entries:
-        base = {"id": mid, "type": v["type"], "name": v.get("name", ""), "poster": v.get("poster", ""), "bg": v.get("bg", ""), "at": v.get("at", 0)}
+        base = {"id": mid, "type": v["type"], "name": v.get("name", ""), "poster": v.get("poster", ""), "bg": v.get("bg", ""),
+                "at": v["at"] // 1000}
         if v["type"] == "movie":
-            if "movie" in (v.get("seen") or {}):
-                continue
-            out.append({**base, "t": v.get("t", 0), "d": v.get("d", 0)})
+            if watch_state.up_next(v, ["movie"]):
+                t, d = watch_state.place(v, "movie")
+                out.append({**base, "t": t, "d": d})
             continue
         m = series.get(mid)
         if not m:
@@ -1093,19 +1175,18 @@ def continue_watching():
         ep, new = next_up(v, m.get("episodes", []), now)
         if not ep:
             continue
-        resume = (ep["s"], ep["e"]) == (v.get("s"), v.get("e")) and v.get("t", 0) > 30
-        out.append({**base, "s": ep["s"], "e": ep["e"], "ep": ep["name"], "thumb": ep.get("thumb", ""),
-                    "t": v.get("t", 0) if resume else 0, "d": v.get("d", 0) if resume else 0, "new": new,
-                    "fresh": bool(ep.get("at") and now - ep["at"] < 8 * 86400)})
+        t, d = watch_state.place(v, unit_of("series", ep["s"], ep["e"]))
+        out.append({**base, "s": ep["s"], "e": ep["e"], "ep": ep["name"], "thumb": ep.get("thumb", ""), "t": t, "d": d if t else 0,
+                    "new": new, "fresh": bool(ep.get("at") and now - ep["at"] < 8 * 86400)})
     return out
 
 
 def calendar():
     """Episodes of the shows on your list or in your history, from two weeks back to six weeks ahead."""
     now = time.time()
-    data, listed = progress.snapshot(), my_list.snapshot()
+    data, listed = watch.all(), my_list.snapshot()
     ids = {k for k, v in listed.items() if v.get("type") == "series"}
-    ids |= {k for k, v in data.items() if v.get("type") == "series" and not v.get("hidden")}
+    ids |= {k for k, v in data.items() if v.get("type") == "series" and not watch_state.hidden(v)}
     metas = gather({k: bulk.submit(meta, "series", k) for k in list(ids)[:80]}, 15, lambda k: cache.peek(("meta", "series", k)))
     out = []
     for mid, m in metas.items():
@@ -1119,21 +1200,28 @@ def calendar():
 
 
 def library():
-    data, listed = progress.snapshot(), my_list.snapshot()
+    data, listed = watch.all(), my_list.snapshot()
     items = [{"id": k, **v, "listed": True} for k, v in listed.items()]
     history = []
     for k, v in data.items():
+        if not v.get("type"):
+            continue
         history.append({"id": k, "type": v["type"], "name": v.get("name", ""), "poster": v.get("poster", ""), "year": v.get("year", ""),
-                        "at": v.get("at", 0), "watched": len(v.get("seen") or {}), "done": "movie" in (v.get("seen") or {}), "listed": k in listed})
+                        "at": v["at"] // 1000, "watched": len(v["seen"]), "done": watch_state.watched(v, "movie"), "listed": k in listed})
     items.sort(key=lambda x: -x.get("at", 0))
     history.sort(key=lambda x: -x.get("at", 0))
     return {"list": items, "history": history}
 
 
-def state_of(mid):
-    p, listed = (progress.get(mid) or {}), my_list.get(mid) is not None
-    return {"listed": listed, "seen": list((p.get("seen") or {}).keys()), "s": p.get("s"), "e": p.get("e"),
-            "t": p.get("t", 0), "d": p.get("d", 0)}
+def state_of(kind, mid, m=None):
+    """The owner's side of a title page. s, e, t, d (the last episode opened and its place) are for pages loaded
+    before December 2026 that are still open."""
+    doc = watch.get(mid) or watch_state.blank()
+    last = doc["last"]["unit"] if doc["last"] else None
+    s, _, e = (last or "").partition(":")
+    t, d = watch_state.place(doc, last) if last else (0, 0)
+    return {"listed": my_list.get(mid) is not None, "seen": list(doc["seen"]), **places(kind, doc, m),
+            "s": int(s) if e else (0 if last else None), "e": int(e) if e else (0 if last else None), "t": t, "d": d}
 
 
 # -------------------------------------------------------------- server ----
@@ -1571,7 +1659,7 @@ class Handler(BaseHTTPRequestHandler):
             if user.get("guest"):
                 # The player reports progress as it plays: take it and keep nothing. Everything else is refused.
                 if path == "/api/progress":
-                    return self.json(200, {})
+                    return self.json(200, {"guest": True})
                 raise Problem(403, "Guests can browse and watch; lists and progress are the owner's.")
             kind, mid = data.get("type"), data.get("id")
             if kind not in TYPES or not isinstance(mid, str) or not IMDB.fullmatch(mid):
@@ -1584,9 +1672,16 @@ class Handler(BaseHTTPRequestHandler):
             e = int(num(data.get("e", 0), 0, 9999)) if kind == "series" else 0
             if path == "/api/progress":
                 t, d = num(data.get("t", 0), 0, 86400), num(data.get("d", 0), 0, 86400)
-                return self.json(200, record(kind, mid, s, e, t, d, bool(data.get("ended"))))
+                sid, n = data.get("sid", ""), int(num(data.get("n", 0), 0, 1e9))
+                if not isinstance(sid, str) or not re.fullmatch(r"[\w-]{0,40}", sid):
+                    raise Problem(400, "Bad request")
+                # A page from before December 2026 (no sid) posts the address's start time, without a length, on opening.
+                opened = data.get("open") is True or (not sid and not d)
+                return self.json(200, record(kind, mid, s, e, t, d, bool(data.get("ended")), opened,
+                                             when(num(data.get("age", 0), -1e12, 1e12)), sid, n))
             if path == "/api/seen":
-                return self.json(200, set_seen(kind, mid, s, e, bool(data.get("on")), bool(data.get("upto"))))
+                return self.json(200, set_seen(kind, mid, s, e, bool(data.get("on")), bool(data.get("upto")),
+                                               when(num(data.get("age", 0), -1e12, 1e12))))
             return self.json(404, {"error": "Not found"})
 
         if APP_PATHS.match(path):
@@ -1634,7 +1729,7 @@ class Handler(BaseHTTPRequestHandler):
             if kind not in TYPES or not IMDB.fullmatch(mid):
                 raise Problem(400, "Unknown title")
             m = meta(kind, mid, one("refresh") == "1")
-            return self.json(200, {**m, "state": GUEST_STATE if user.get("guest") else state_of(mid)})
+            return self.json(200, {**m, "state": GUEST_STATE if user.get("guest") else state_of(kind, mid, m)})
         if path == "/api/airing":
             return self.json(200, {"items": airing()})
         if path == "/api/sports":

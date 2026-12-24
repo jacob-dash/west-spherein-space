@@ -39,7 +39,7 @@ def fake_json(url, **_kw):
 class Case(unittest.TestCase):
     def setUp(self):
         server.cache = server.TTLCache()
-        for kv in (server.progress, server.my_list):
+        for kv in (server.progress, server.watch.files, server.my_list):
             kv.data.clear()
         patch = mock.patch.object(server, "fetch_json", fake_json)
         patch.start()
