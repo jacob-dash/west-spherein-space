@@ -118,6 +118,7 @@ sys.path.insert(0, str(ROOT))
 from sphere_auth import identity as sphere_identity  # noqa: E402
 from sphere_errors import Errors  # noqa: E402
 from sphere_kit import build_info, health, write_json  # noqa: E402
+import discover  # noqa: E402
 import sphere_pg  # noqa: E402
 import watch_state  # noqa: E402
 
@@ -492,7 +493,7 @@ def sphere_user(token, hostname):
 
 # What a guest gets instead of the owner's own data.
 GUEST_EMPTY = {"/api/continue": {"items": []}, "/api/calendar": {"items": []}, "/api/library": {"list": [], "history": []}}
-GUEST_STATE = {"listed": False, "seen": [], "up": None, "places": {}, "s": None, "e": None, "t": 0, "d": 0}
+GUEST_STATE = {"listed": False, "seen": [], "up": None, "places": {}, "ages": {}, "s": None, "e": None, "t": 0, "d": 0}
 
 
 # ------------------------------------------------------------ Cinemeta ----
@@ -586,7 +587,8 @@ def catalog(kind, which, genre="", skip=0):
 
 
 def search(q):
-    """Films and series by title. Nothing found is an answer; only both lookups failing is an outage. Each half is
+    """Films and series by title. Nothing found is an answer; a failed lookup is an
+    outage when the other one found nothing either. Each half is
     kept on its own, so one that failed is asked again next time instead of staying empty for an hour."""
     def find(kind):
         # safe="": a "/" or ".." in the search text must stay part of the text, not become part of the path.
@@ -602,6 +604,48 @@ def search(q):
     if failed and not any(out.values()):
         raise failed
     return {"movies": out["movie"], "series": out["series"]}
+
+
+# ----------------------------------------------------- by what it is about ----
+# A read-only file in the image (discover.py): finding a title by its story, and titles like this one. Without the
+# file the site works as before: search by title, and the genre's popular list as "More like this".
+
+def _catalogue():
+    try:
+        return discover.Catalogue()
+    except (OSError, ValueError, KeyError) as e:
+        log(f"[discover] off: {type(e).__name__}: {e}")
+        return None
+
+
+CATALOGUE = _catalogue()
+scan_lock = threading.Lock()   # a search reads every vector (0.2 s of CPU): one at a time
+
+
+def about(q):
+    """Titles that fit what was typed by their story. Nothing for a single word: that is a name, and Cinemeta's job."""
+    if CATALOGUE is None or len(set(discover.words(q))) < 2:
+        return []
+
+    def run():
+        with scan_lock:
+            return CATALOGUE.find(q, 24)
+    return cache.get(("about", q.lower()), 6 * 3600, run)
+
+
+def like(kind, mid):
+    """Titles like this one: from the file, else (newer than the file) by its description, else its genre's popular ones."""
+    def run():
+        if CATALOGUE is not None:
+            if (found := CATALOGUE.like(mid)) is not None:
+                return found
+            m = meta(kind, mid)
+            if len(m.get("text") or "") > 60:
+                with scan_lock:
+                    return [c for c in CATALOGUE.find(f"{', '.join(m.get('genres') or [])}. {m['text'][:1500]}", 25, False) if c["id"] != mid][:24]
+        genre = next((g for g in meta(kind, mid).get("genres") or [] if g in SERIES_GENRES), "")
+        return [c for c in catalog(kind, "popular", genre) if c["id"] != mid][:24]
+    return cache.get(("like", mid), 24 * 3600, run)
 
 
 def iso_ts(text):
@@ -976,7 +1020,7 @@ class WatchStore:
     def _load(new, old, foreign, wrote=None):
         doc = new if new is not None else watch_state.blank()
         if old and (foreign or new is None):
-            doc = watch_state.adopt_old(doc, old, wrote)
+            doc = watch_state.adopt_old(doc, old, wrote and min(wrote, now_ms()))   # the database's clock may be ahead
             doc.update({k: old[k] for k in ("type", "name", "poster", "bg", "year") if old.get(k)})
         return doc
 
@@ -1017,8 +1061,10 @@ class WatchStore:
                 return result
             return self.files.change_one(key, go)
         with self.db.conn() as c:
-            # One change of a title at a time, also its very first one (there is no row to lock yet).
+            # One change of a title at a time, also its very first one; the old version locks only the row in
+            # `progress`, so there has to be one.
             c.execute("select pg_advisory_xact_lock(%s, hashtext(%s))", (self.files.key_lock, key))
+            c.execute("insert into progress (key, value) values (%s, '{}') on conflict (key) do nothing", (key,))
             old = c.execute("select value, updated_at, (extract(epoch from updated_at) * 1000)::bigint "
                             "from progress where key = %s for update", (key,)).fetchone()
             new = c.execute("select value, updated_at from watch where key = %s", (key,)).fetchone()
@@ -1030,6 +1076,8 @@ class WatchStore:
                     c.execute(f"insert into {table} (key, value, updated_at) values (%s, %s, now()) on conflict (key) "
                               "do update set value = excluded.value, updated_at = excluded.updated_at",
                               (key, sphere_pg.Jsonb(value)))
+            else:
+                c.execute("delete from progress where key = %s and value = '{}'", (key,))
             return result
 
 
@@ -1048,7 +1096,7 @@ ERRORS = Errors("west", _record_error if DB.pool else None, build=build_info(ROO
                 spool=STATE / "errors.spool")
 # The fixed paths an error is recorded under; any other is "/other", so nothing a visitor typed is stored.
 ERROR_ROUTES = {f"/api/{name}" for name in (
-    "airing", "calendar", "catalog", "continue", "genres", "hide", "library", "list", "me", "meta", "progress",
+    "about", "airing", "calendar", "catalog", "continue", "genres", "hide", "library", "like", "list", "me", "meta", "progress",
     "providers", "search", "seen", "sports", "tvstat")} | {"/", "/login", "/healthz", "/livez", "/csp-report"}
 
 
@@ -1092,20 +1140,21 @@ def when(age=0):
     return now_ms() - int(min(max(age, 0), 60 * 86400_000))
 
 
-def record(kind, mid, s, e, t=0, d=0, ended=False, opened=False, at=None, sid="", n=0):
+def record(kind, mid, s, e, t=0, d=0, ended=False, opened=False, age=0, sid="", n=0):
     """A player was opened, or where playback is (watch_state.py has the rules)."""
     _, summary = title_info(kind, mid)
-    unit, stamp = unit_of(kind, s, e), {"at": at or now_ms(), "sid": sid, "n": n}
+    unit = unit_of(kind, s, e)
 
     def go(doc):
         doc.update(summary)
+        stamp = {"at": when(age), "sid": sid, "n": n}
         watch_state.apply(doc, {"do": "open", "unit": unit, **stamp} if opened else
                           {"do": "play", "unit": unit, "t": round(t, 1), "d": round(d, 1), "ended": ended, **stamp})
         return {"ok": True, "done": watch_state.done(doc, unit), "seen": list(doc["seen"])}
     return watch.change(mid, go)
 
 
-def set_seen(kind, mid, s, e, on, upto=False, at=None):
+def set_seen(kind, mid, s, e, on, upto=False, age=0):
     """Mark one episode (or the movie) watched or not; `upto` also marks every aired episode before it (needs the
     episode list: with the source down only the one episode is marked)."""
     m, summary = title_info(kind, mid)
@@ -1116,7 +1165,7 @@ def set_seen(kind, mid, s, e, on, upto=False, at=None):
 
     def go(doc):
         doc.update(summary)
-        watch_state.apply(doc, {"do": "seen" if on else "unseen", "units": units, "at": at or now_ms()})
+        watch_state.apply(doc, {"do": "seen" if on else "unseen", "units": units, "at": when(age)})
         return {"ok": True, "seen": list(doc["seen"]), **places(kind, doc, m)}
     return watch.change(mid, go)
 
@@ -1142,7 +1191,9 @@ def next_up(doc, eps, now):
 
 
 def places(kind, doc, m):
-    """What a title page needs to know: {"up": what its main button plays, "places": {unit: [seconds, length]}}."""
+    """What a title page needs to know: {"up": what its main button plays, "places": {unit: [seconds, length]},
+    "ages": {unit: ms since anything was heard of it, for the 30 latest}}. A page with a report of its own that could
+    not be sent yet compares ages, so an old one does not win from what another device did since."""
     kept = {unit: [t, d] for unit in doc["pos"] for t, d in [watch_state.place(doc, unit)] if t}
     up = None
     if kind == "movie":
@@ -1151,7 +1202,12 @@ def places(kind, doc, m):
     elif m and (ep := next_up(doc, m.get("episodes", []), time.time())[0]):
         t, d = watch_state.place(doc, unit_of(kind, ep["s"], ep["e"]))
         up = {"s": ep["s"], "e": ep["e"], "t": t, "d": d}
-    return {"up": up, "places": kept}
+    heard = {**doc["unseen"], **doc["seen"]}
+    for unit, p in doc["pos"].items():
+        heard[unit] = max(p["at"], heard.get(unit, 0))
+    now = now_ms()
+    ages = {unit: now - heard[unit] for unit in sorted(heard, key=heard.get, reverse=True)[:30]}
+    return {"up": up, "places": kept, "ages": ages}
 
 
 def continue_watching():
@@ -1678,10 +1734,10 @@ class Handler(BaseHTTPRequestHandler):
                 # A page from before December 2026 (no sid) posts the address's start time, without a length, on opening.
                 opened = data.get("open") is True or (not sid and not d)
                 return self.json(200, record(kind, mid, s, e, t, d, bool(data.get("ended")), opened,
-                                             when(num(data.get("age", 0), -1e12, 1e12)), sid, n))
+                                             num(data.get("age", 0), -1e12, 1e12), sid, n))
             if path == "/api/seen":
                 return self.json(200, set_seen(kind, mid, s, e, bool(data.get("on")), bool(data.get("upto")),
-                                               when(num(data.get("age", 0), -1e12, 1e12))))
+                                               num(data.get("age", 0), -1e12, 1e12)))
             return self.json(404, {"error": "Not found"})
 
         if APP_PATHS.match(path):
@@ -1724,6 +1780,14 @@ class Handler(BaseHTTPRequestHandler):
             if len(q) < 2 or CONTROL.search(q):
                 return self.json(200, {"movies": [], "series": []})
             return self.json(200, search(q))
+        if path == "/api/about":
+            q = one("q")[:200]
+            return self.json(200, {"items": [] if CONTROL.search(q) else about(q)})
+        if path == "/api/like":
+            kind, mid = one("type"), one("id")
+            if kind not in TYPES or not IMDB.fullmatch(mid):
+                raise Problem(400, "Unknown title")
+            return self.json(200, {"items": like(kind, mid)})
         if path == "/api/meta":
             kind, mid = one("type"), one("id")
             if kind not in TYPES or not IMDB.fullmatch(mid):

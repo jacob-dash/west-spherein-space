@@ -19,7 +19,7 @@ Events, never "the state as I know it": a copy of the state from a phone that sl
 |---|---|---|
 | open | a player was opened | makes this the last unit. Never touches a place: only the player knows where it is |
 | play | seconds and length, as the player reports them | sets the unit's place and makes it the last unit |
-| seen / unseen | ticked or unticked by hand | marks the units. Never moves to them |
+| seen / unseen | ticked or unticked by hand | marks the units; a place from before the mark is gone. Never moves to them |
 | hide | taken off Continue | hides the title until something happens in it again |
 
 ## Order
@@ -49,13 +49,15 @@ Events, never "the state as I know it": a copy of the state from a phone that sl
 after 5 seconds, then more slowly up to once a minute, when the connection returns, when the page is shown, and at the
 next visit. Only the newest report of a sitting is kept, plus its finish. When the page closes, what is left also goes
 out as a beacon. The page empties the outbox before it asks for Continue watching, a title or a place.
+If that fails, a place still waiting here is used only when it is newer than what the server has of that unit. Guests
+and the unsigned "this PC" page keep nothing.
 
 A player that resumes may first report from the start, or ignore the start time. Its reports count once playback is
 within a minute of the place, was moved by hand (a jump of over 30 seconds), or has gone on for 2 minutes.
 
 ## Not guaranteed
-- With two devices playing different units of one title at the same moment, when a round began can depend on which
-  report arrived first. Marks, places and the last unit do not.
+- When a round of watching again began, and so what is up next within it, can depend on which report arrived first
+  (two devices at once, or a report that was late). Marks, places and the last unit do not.
 - Players that report no position leave only "opened": Continue offers that episode from the start.
 
 ## Storage and the way back

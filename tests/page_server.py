@@ -28,6 +28,9 @@ PLAYERS = [{"id": "fake", "name": "Fake", "needs": "imdb", "events": True, "movi
 server.providers = lambda: [{**p, "health": None} for p in PLAYERS]
 
 
+OLD = []
+
+
 class Handler(server.Handler):
     def who(self):
         return {"id": "1", "login": "owner", "guest": False}
@@ -35,12 +38,30 @@ class Handler(server.Handler):
     def handle_route(self):
         if self.path == "/test/reset":
             self.body()
+            OLD.clear()
             for kv in (server.progress, server.watch.files, server.my_list):
                 kv.data.clear()
             return self.json(200, {})
         if self.path == "/test/watch":
             return self.json(200, server.watch.all())
+        if self.path == "/test/old":   # from now on the state looks as it did before December 2026
+            self.body()
+            OLD.append({})
+            return self.json(200, {})
+        if self.path == "/test/opened":
+            return self.json(200, OLD[-1])
         return super().handle_route()
+
+    def body(self):
+        data = super().body()
+        if OLD and data.get("open"):
+            OLD.append(data)
+        return data
+
+    def json(self, status, data, extra=None):
+        if OLD and self.path.startswith("/api/meta"):
+            data = {**data, "state": {k: v for k, v in data["state"].items() if k in ("listed", "seen", "s", "e", "t", "d")}}
+        return super().json(status, data, extra)
 
 
 site = server.Server(("127.0.0.1", 0), Handler)

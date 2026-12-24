@@ -48,16 +48,19 @@ elif URL:
             with server.DB.conn() as c:
                 c.execute("truncate watch, progress")
 
+        def places(self):
+            return {k: v[:2] for k, v in server.state_of("series", SHOW)["places"].items()}
+
         def rows(self, table):
             with server.DB.conn() as c:
                 return dict(c.execute(f"select key, value from {table}").fetchall())
 
         def test_an_old_row_is_read_and_then_taken_over(self):
             old_record("series", SHOW, 1, 3, 700, 2400)
-            self.assertEqual(server.state_of("series", SHOW)["places"], {"1:3": [700, 2400]})
+            self.assertEqual(self.places(), {"1:3": [700, 2400]})
             self.assertEqual(self.rows("watch"), {}, "reading writes nothing")
             server.record("series", SHOW, 1, 4, 500, 2400)
-            self.assertEqual(server.state_of("series", SHOW)["places"], {"1:3": [700, 2400], "1:4": [500, 2400]})
+            self.assertEqual(self.places(), {"1:3": [700, 2400], "1:4": [500, 2400]})
 
         def test_the_old_table_follows(self):
             server.record("movie", FILM, 0, 0, 3000, 6000)
@@ -71,11 +74,10 @@ elif URL:
             old_record("series", SHOW, 1, 2, 2300, 2400, done=True)
             old_record("series", SHOW, 1, 3, 400, 2400)
             state = server.state_of("series", SHOW)
-            self.assertEqual((sorted(state["seen"]), state["places"]), (["1:1", "1:2"], {"1:3": [400, 2400]}))
-            time.sleep(1.5)   # the scratch server's clock may be ahead of this one's; in the cluster it is the same clock
+            self.assertEqual((sorted(state["seen"]), self.places()), (["1:1", "1:2"], {"1:3": [400, 2400]}))
             server.record("series", SHOW, 1, 3, 600, 2400)
             state = server.state_of("series", SHOW)
-            self.assertEqual((sorted(state["seen"]), state["places"]), (["1:1", "1:2"], {"1:3": [600, 2400]}))
+            self.assertEqual((sorted(state["seen"]), self.places()), (["1:1", "1:2"], {"1:3": [600, 2400]}))
 
         def test_first_saves_at_the_same_moment_all_count(self):
             jobs = [threading.Thread(target=server.set_seen, args=("series", SHOW, 1, e, True)) for e in range(1, 9)]
@@ -84,6 +86,20 @@ elif URL:
             for j in jobs:
                 j.join(20)
             self.assertEqual(len(server.state_of("series", SHOW)["seen"]), 8)
+
+        def test_first_save_beside_the_old_version(self):
+            """The old replica has inserted its first row and not committed yet."""
+            import psycopg
+            with psycopg.connect(URL) as old:
+                old.execute("insert into progress (key, value) values (%s, %s)", (SHOW, server.sphere_pg.Jsonb(
+                    {"type": "series", "name": "x", "s": 1, "e": 1, "t": 0, "d": 2400, "at": int(time.time()), "seen": {"1:1": int(time.time())}})))
+                job = threading.Thread(target=server.record, args=("series", SHOW, 1, 2, 500, 2400))
+                job.start()
+                time.sleep(0.4)
+                old.commit()
+                job.join(10)
+            state = server.state_of("series", SHOW)
+            self.assertEqual((state["seen"], state["places"]["1:2"][:2]), (["1:1"], [500, 2400]))
 
         def test_hiding_an_unknown_title_makes_no_row(self):
             server.hide(FILM)

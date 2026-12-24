@@ -303,6 +303,8 @@ async function api(path, body) {
     return j;
 }
 
+const me = api("/api/me");   // {local, guest}
+me.catch(() => {});
 // ---------- outbox ----------
 // What the player has to report (docs/progress.md) goes through here. Each report is kept in this browser until the
 // server has said it has it, and sent again after a lost connection, an ended sign-in or a closed page. Sending one
@@ -328,16 +330,17 @@ const outbox = (() => {
     const payload = (v) => JSON.stringify({ ...v.body, age: Date.now() - v.at });
     const isEnd = (b) => b.on || (b.d > 0 && b.t / b.d >= 0.9) || (b.ended && nearEnd(b.t, b.d));
     const unit = (b) => `${b.id} ${b.s} ${b.e}`;
-    // "ok", "stop" (no connection, or not signed in: later) or "skip" (this one failed, the others may not)
+    // "ok", "stop" (no connection: later), "leave" (not signed in as the owner: at the next visit) or "skip" (this one
+    // failed, the others may not)
     async function post(k, v) {
         const cut = new AbortController(), t = setTimeout(() => cut.abort(), 15000);
         try {
             const r = await fetch(v.path, { method: "POST", headers: { "Content-Type": "application/json" }, body: payload(v), signal: cut.signal });
-            if (r.status === 401 || r.redirected) return "stop";
+            if (r.status === 401 || r.status === 403 || r.redirected) return "leave";
             const refused = [400, 404, 413].includes(r.status);   // it will never be taken
             if (!r.ok && !refused) return "skip";
             const j = refused ? {} : await r.json();
-            if (j.guest) return "stop";   // the owner's reports wait for the owner
+            if (j.guest) return "leave";   // the owner's reports wait for the owner
             drop(k);
             done.get(k)?.(j);
             return "ok";
@@ -345,14 +348,13 @@ const outbox = (() => {
     }
     async function run() {
         const failed = new Set();
-        let stop = false;
-        for (let next; !stop && (next = list().find(([k]) => !failed.has(k)));) {
-            const r = await post(...next);
+        let r = "";
+        for (let next; r !== "stop" && r !== "leave" && (next = list().find(([k]) => !failed.has(k)));) {
+            r = await post(...next);
             if (r !== "ok") failed.add(next[0]);
-            stop = r === "stop";
         }
         clearTimeout(timer);
-        wait = failed.size ? Math.min(60000, wait * 2 || 5000) : 0;
+        wait = failed.size && r !== "leave" ? Math.min(60000, wait * 2 || 5000) : 0;
         if (wait) timer = setTimeout(send, wait);
     }
     function send() { return running = running || run().finally(() => { running = null; }); }
@@ -363,7 +365,7 @@ const outbox = (() => {
         add(path, body, then) {
             const k = `${PRE}${body.sid}.${body.n}`;
             for (const [old, v] of list()) {   // the newest report of a sitting is enough, but a finish is kept
-                if (v.body.sid === body.sid && unit(v.body) === unit(body) && !isEnd(v.body)) drop(old);
+                if (v.body.sid === body.sid && unit(v.body) === unit(body) && (!isEnd(v.body) || isEnd(body))) drop(old);
             }
             put(k, { path, body, at: Date.now() });
             if (then) done.set(k, then);
@@ -379,10 +381,11 @@ const outbox = (() => {
         },
         // Everything sent, or a moment waited, before asking the server where something stands.
         settle: () => list().length ? Promise.race([send(), new Promise((r) => setTimeout(r, 2500))]) : Promise.resolve(),
-        // The place of a report still waiting here (0 after a finish), or null.
-        place(id, s, e) {
-            const mine = list().filter(([, v]) => unit(v.body) === `${id} ${s} ${e}` && !v.body.open).pop();
-            return mine ? (isEnd(mine[1].body) ? 0 : mine[1].body.t) : null;
+        // The place in a report still waiting here (0 after a finish), or null; also null when the server has heard of
+        // that episode since (`age`: how many ms ago).
+        place(id, s, e, age = Infinity) {
+            const mine = list().filter(([, v]) => unit(v.body) === `${id} ${s} ${e}` && !v.body.open).pop()?.[1];
+            return mine && Date.now() - mine.at <= age ? (isEnd(mine.body) ? 0 : mine.body.t) : null;
         },
     };
 })();
@@ -657,14 +660,38 @@ async function searchView(tok, q) {
     if (matchMedia("(max-width: 859px)").matches) document.body.classList.add("searching");
     if (q.trim().length < 2) { s.innerHTML = `<p class="note pad">Type at least two letters.</p>`; return; }
     s.innerHTML = `<div class="pad sec"><div class="grid">${skeletons(12, "p")}</div></div>`;
-    const r = await api("/api/search?q=" + encodeURIComponent(q));
+    // By title first; what fits by its story comes a moment later, once the typing has stopped (it costs the server more).
+    const byStory = new Promise((r) => setTimeout(r, 400)).then(() => tok === navTok ? api("/api/about?q=" + encodeURIComponent(q)) : { items: [] })
+        .then((r) => r.items, () => []);
+    const r = await api("/api/search?q=" + encodeURIComponent(q)).catch(async (err) => {
+        if ((await byStory).length) return { movies: [], series: [] };   // the title source is down, this one is not
+        throw err;
+    });
     if (tok !== navTok) return;
     const block = (title, items) => items.length ? `<div class="pad sec"><h2>${title} <small>${items.length}</small></h2><div class="grid">${items.map((it) => cardHTML(it)).join("")}</div></div>` : "";
-    s.innerHTML = block("Movies", r.movies) + block("Series", r.series) || `<p class="note pad">Nothing found for “${esc(q)}”.</p>`;
+    const titled = block("Movies", r.movies) + block("Series", r.series);
+    s.innerHTML = titled || `<div class="pad sec"><div class="grid">${skeletons(6, "p")}</div></div>`;
     restoreScroll();
+    const had = new Set([...r.movies, ...r.series].map((x) => x.id)), found = (await byStory).filter((x) => !had.has(x.id));
+    if (tok !== navTok) return;
+    if (!titled && !found.length) { s.innerHTML = `<p class="note pad">Nothing found for “${esc(q)}”.</p>`; return; }
+    if (!found.length) return;
+    const story = block("By the story", found).replace(/<\/div>$/, "") + `<p class="note" style="margin-top:12px;font-size:12px">Found through <a href="https://www.tvmaze.com" target="_blank" rel="noreferrer">TVmaze</a> and <a href="https://en.wikipedia.org" target="_blank" rel="noreferrer">Wikipedia</a> (<a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a>)</p></div>`;
+    // A title that has the words typed is what was meant; otherwise a longer text is a description, and its results lead.
+    const words = q.toLowerCase().split(/\s+/), named = [...r.movies, ...r.series].some((x) => words.every((w) => x.name.toLowerCase().includes(w)));
+    if (!titled) s.innerHTML = story;
+    else s.insertAdjacentHTML(!named && words.length > 3 && scrollY < 80 ? "afterbegin" : "beforeend", story);
 }
 
 // ---------- title page ----------
+// The state of a title from the version of the server before places and "up" (it can answer during a rollout, and
+// after a rollback): the same fields, as far as it knows them. "up" undefined: the page works it out (nextOf).
+function oldState(st, type) {
+    st = st || { seen: [], listed: false };
+    if (st.places) return st;
+    const key = type === "movie" ? "movie" : `${st.s}:${st.e}`, there = st.t > 30 && !st.seen.includes(key);
+    return { ...st, places: there ? { [key]: [st.t, st.d] } : {}, up: there ? { s: st.s, e: st.e, t: st.t, d: st.d } : undefined };
+}
 async function titleView(tok, type, id, q) {
     setTab("");
     const s = page("over flush");
@@ -673,7 +700,7 @@ async function titleView(tok, type, id, q) {
     const m = await api(`/api/meta?type=${type}&id=${id}`);
     if (tok !== navTok) return;
     document.title = `${m.name} · West`;
-    const st = m.state || { seen: [], listed: false };
+    const st = oldState(m.state, type);
     const seen = new Set(st.seen);
     const eps = (m.episodes || []);
     const now = Date.now() / 1000;
@@ -681,7 +708,8 @@ async function titleView(tok, type, id, q) {
     // What the main button plays is worked out by the server (docs/progress.md): resume, the next episode, or nothing.
     // A guest has no history there, so theirs is the first episode.
     const playHTML = () => {
-        const up = st.up || (type === "movie" || seen.size ? null : eps.find((x) => x.s > 0 && isAired(x)));
+        const from = st.up === undefined ? eps.reduce((acc, x, k) => x.s > 0 && seen.has(`${x.s}:${x.e}`) ? k + 1 : acc, 0) : seen.size ? eps.length : 0;
+        const up = st.up || (type === "movie" ? null : eps.slice(from).find((x) => x.s > 0 && isAired(x)));
         if (type === "series" && !up) return `<span class="btn" aria-disabled="true">${seen.size ? "All caught up" : "Play"}</span>`;
         const href = type === "movie" ? watchUrl(m) : watchUrl(m, up.s, up.e), ep = type === "movie" ? "" : " " + epCode(up.s, up.e);
         const label = up?.t ? `Resume${ep}${type === "movie" && up.d ? ` · ${mins(up.d - up.t)} left` : ""}` : (seen.size && ep ? "Watch" : "Play") + ep;
@@ -689,7 +717,7 @@ async function titleView(tok, type, id, q) {
             + (up?.t ? `<a class="btn ghost" href="${esc(href)}?t=0">Start over</a>` : "");
     };
     const drawPlay = (r) => {   // after a watched mark
-        st.up = r.up; st.places = r.places;
+        st.up = r.up; st.places = r.places || {};
         seen.clear(); r.seen.forEach((x) => seen.add(x));
         $("#playBox", s).innerHTML = playHTML();
     };
@@ -761,9 +789,8 @@ async function titleView(tok, type, id, q) {
         renderSeason(curS);
     }
     restoreScroll();
-    const g = (m.genres || [])[0];
-    api(`/api/catalog?type=${type}&list=popular${g ? "&genre=" + encodeURIComponent(g) : ""}`).then((r) => {
-        if (tok === navTok) fillRail($("#similar"), r.items.filter((x) => x.id !== id).slice(0, 24).map((it) => cardHTML(it)).join(""));
+    api(`/api/like?type=${type}&id=${id}`).then((r) => {
+        if (tok === navTok) fillRail($("#similar"), r.items.map((it) => cardHTML(it)).join(""));
     }).catch(() => fillRail($("#similar"), ""));
 }
 function trailer(yt) {
@@ -1215,6 +1242,7 @@ async function watchView(tok, type, id, s, e, q) {
     await outbox.settle();
     const [m, pr] = await Promise.all([api(`/api/meta?type=${type}&id=${id}`), providersCache ? Promise.resolve(providersCache) : api("/api/providers")]);
     providersCache = pr;
+    const mine = await me.then((r) => !r.guest && !r.local, () => true);   // else the server keeps nothing of ours
     if (tok !== navTok) return;
     const eps = (m.episodes || []).filter((x) => x.s > 0);
     const ep = type === "series" ? (m.episodes || []).find((x) => x.s === s && x.e === e) : null;
@@ -1231,11 +1259,12 @@ async function watchView(tok, type, id, s, e, q) {
     const key = type === "movie" ? "movie" : `${s}:${e}`;
     // The saved place, unless the address asks for a time (0: from the start). That counts once: it is taken out of the
     // address, so a reload goes on from where playback had come.
-    const startT = q.has("t") ? Math.max(0, Number(q.get("t")) || 0) : outbox.place(id, s, e) ?? m.state?.places?.[key]?.[0] ?? 0;
-    if (q.has("t")) { q.delete("t"); history.replaceState(history.state, "", location.pathname + (q.size ? "?" + q : "")); }
+    const ms = oldState(m.state, type);
+    const startT = q.has("t") ? Math.max(0, Number(q.get("t")) || 0) : outbox.place(id, s, e, ms.ages?.[key]) ?? ms.places[key]?.[0] ?? 0;
+    if (q.has("t")) { q.delete("t"); history.replaceState(history.state, "", location.pathname + (String(q) ? "?" + q : "")); }
     const sid = Array.from(crypto.getRandomValues(new Uint8Array(8)), (x) => x.toString(16).padStart(2, "0")).join("");
     let n = 0;
-    const tell = (path, body, then) => { if (!document.documentElement.classList.contains("guest")) outbox.add(path, { type, id, s, e, ...body, sid, n: ++n }, then); };
+    const tell = (path, body, then) => { if (mine) outbox.add(path, { type, id, s, e, ...body, sid, n: ++n }, then); };
     const acts = $(".pacts", root);
     acts.innerHTML = `<button class="btn" id="srvBtn">${ICON.server}<span class="lbl" id="srvName"></span></button>`
         + `<button class="btn ${seenNow.has(key) ? "on" : ""}" id="pSeen">${ICON.tick}<span class="lbl">${seenNow.has(key) ? "Watched" : "Mark watched"}</span></button>`
@@ -1244,7 +1273,8 @@ async function watchView(tok, type, id, s, e, q) {
     const st = {
         t: startT, d: 0, ended: false, lastSent: 0, sentT: -1, events: false, over: false,
         flush() {
-            if (!st.events || st.over) return;
+            if (!st.events || st.over || st.told) return;
+            st.told = st.ended;   // the finish is said once, not again for as long as the player stays open
             if (Math.abs(st.t - st.sentT) < 5 && !st.ended) return;
             st.sentT = st.t; st.lastSent = Date.now();
             tell("/api/progress", { t: Math.max(0, Math.min(st.t, 86400)), d: Math.max(0, Math.min(st.d, 86400)), ended: st.ended },
@@ -1255,7 +1285,8 @@ async function watchView(tok, type, id, s, e, q) {
     const markSeenUI = (on) => { const b = $("#pSeen"); if (b) { b.classList.toggle("on", on); $(".lbl", b).textContent = on ? "Watched" : "Mark watched"; } seenNow[on ? "add" : "delete"](key); };
     // Opening a title puts it in history right away (the players that report nothing still leave a place to come back to).
     // It never says where: only the player knows that.
-    tell("/api/progress", { open: true });
+    // (t is for the version of the server before this one, which would take an opening without it for the start.)
+    tell("/api/progress", { open: true, t: startT });
     let iframe;
     const load = () => {
         $("#srvName").textContent = prov.name;
@@ -1358,7 +1389,7 @@ function leave() {
 // ---------- start ----------
 (async () => {
     // Also lets the log note which Fire TV app build connected.
-    api("/api/me").then((r) => document.documentElement.classList.toggle("guest", !!r.guest)).catch(() => {});
+    me.then((r) => document.documentElement.classList.toggle("guest", !!r.guest)).catch(() => {});
     route();
 })();
 </script>

@@ -72,7 +72,7 @@ class Progress(Case):
     def test_a_source_down_costs_no_place(self):
         with mock.patch.object(server, "fetch_json", side_effect=server.Upstream("down")):
             server.record("series", SHOW, 1, 2, 900, 2400)
-        self.assertEqual(server.state_of("series", SHOW)["places"], {"1:2": [900, 2400]})
+        self.assertEqual(server.state_of("series", SHOW)["places"]["1:2"][:2], [900, 2400])
 
 
 class Routes(Case):
