@@ -75,6 +75,7 @@ class Histories(unittest.TestCase):
             for doc in (a, b):   # with two devices playing at once, when a sitting counts as begun can differ
                 (doc["last"] or {}).pop("since", None)
             self.assertEqual((a["last"], a["at"], a["hidden"]), (b["last"], b["at"], b["hidden"]), events)
+            self.assertEqual({k: p["t"] for k, p in a["pos"].items()}, {k: p["t"] for k, p in b["pos"].items()}, events)
 
     def test_a_retry_changes_nothing(self):
         rng = random.Random(8)

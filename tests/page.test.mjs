@@ -234,6 +234,38 @@ test("a report that waited does not undo what another device did since", async (
     assert.equal(place(await film(), "movie"), 3300);
 });
 
+test("a place that could not be sent loses to a newer one from another device", async () => {
+    tab = await device();
+    await tab.open(FILM);
+    tab.offline = true;
+    await tab.plays(400, 6000, "pause");
+    await sleep(300);
+    await fetch(base + "/api/progress", { method: "POST", body: JSON.stringify({ type: "movie", id: "tt0000002", t: 3300, d: 6000, sid: "tv", n: 1 }) });
+    await tab.reload();
+    assert.equal(await tab.startedAt(), 3300);
+});
+
+test("a server of the version before gives its place and keeps it", async () => {
+    tab = await device();
+    await fetch(base + "/api/progress", { method: "POST", body: JSON.stringify({ type: "movie", id: "tt0000002", t: 2000, d: 6000, sid: "tv", n: 1 }) });
+    await fetch(base + "/test/old", { method: "POST", body: "{}" });
+    await tab.open(FILM);
+    assert.equal(await tab.startedAt(), 2000);
+    await until("the opening", async () => (await (await fetch(base + "/test/opened")).json()).t === 2000);
+});
+
+test("the finish is said once", async () => {
+    tab = await device();
+    await tab.open(FILM);
+    await tab.plays(5950, 6000);
+    await until("the finish", async () => !!(await film())?.seen.movie);
+    const at = (await film()).seen.movie;
+    await tab.plays(5990, 6000);
+    await tab.run("player.flush()");
+    await sleep(300);
+    assert.equal((await film()).seen.movie, at);
+});
+
 test("a finish made offline arrives, though the next episode was opened since", async () => {
     tab = await device();
     await tab.open(SHOW + "/1/1");
