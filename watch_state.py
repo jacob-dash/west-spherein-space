@@ -172,9 +172,9 @@ def adopt_old(doc, old, wrote=None):
     # The old version moved to an episode that was only ticked; a finished one also has t 0 but keeps its length.
     ticked = unit in fresh and not t and not d
     if unit is not None and moved and not ticked:
-        apply(doc, {"do": "open", "unit": unit, "at": at})
+        apply(doc, {"do": "open", "unit": unit, "at": at - 1})
         if t:
-            apply(doc, {"do": "play", "unit": unit, "t": t, "d": d, "at": at + 1})
+            apply(doc, {"do": "play", "unit": unit, "t": t, "d": d, "at": at})
         elif d:
             doc["pos"].setdefault(unit, {"t": 0, "d": d, "at": at})
     doc["at"] = max(doc["at"], at if old.get("at") else 0)
