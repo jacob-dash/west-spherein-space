@@ -82,7 +82,7 @@ def build(items):
         kept.append(t)
         vectors.append(v)
         counts = Counter(sphere_search._term(w) for w in discover.words(
-            f"{t['name']} {t['name']} {' '.join(t['tags'])} {t['intro'][:600]} {t['plot'][:4000]}"))
+            f"{t['name']} {t['name']} {' '.join(t['tags'])} {t['intro'][:600]} {t['plot'][:2000]}"))
         longer = 0.3 + 0.9 * sum(counts.values()) / 200   # BM25 with k1 1.2, b 0.75, a typical length of 200 words
         for term, n in counts.items():
             postings[term].append((row, max(1, round(100 * n * 2.2 / (n + longer)))))
@@ -108,7 +108,7 @@ def build(items):
     return kept, pack({
         "cards": b"".join(cards), "card_at": u("<u4", np.cumsum([0] + [len(c) for c in cards])),
         "ids": u("<u4", [n for n, _ in ids]), "id_rows": u("<u2", [r for _, r in ids]),
-        "vectors": u("i1", vectors), "near": near.tobytes(),
+        "vectors": u("i1", vectors), "near": near.tobytes(), "known": u("u1", np.round(rank * 100)),
         "terms": u("<u4", terms), "term_at": u("<u4", np.cumsum([0] + [len(postings[t]) for t in terms])),
         "post_rows": u("<u2", [r for r, _ in flat]), "post_weights": u("u1", [w for _, w in flat]),
     }, {"count": len(kept), "dims": len(vectors[0]), "model": sphere_search.MODEL, "about": {

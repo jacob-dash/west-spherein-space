@@ -5,7 +5,7 @@
 Series: TVmaze's show index (CC BY-SA 4.0, https://www.tvmaze.com/api). Films: Wikidata (CC0) for which films there are,
 their IMDb ids and genres, and Wikipedia (CC BY-SA 4.0) for what they are about. No key or account. One request at a
 time with a rest between them, a pause when a source asks for one, and every answer kept: run again, it goes on where
-it was, and only asks for what is missing. The first run takes an hour or two. No text goes into the repo or the site,
+it was, and only asks for what is missing. The first run takes about an hour. No text goes into the repo or the site,
 only what build_catalogue.py works out of it."""
 import csv
 import gzip
@@ -16,6 +16,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from html import unescape
 from pathlib import Path
 from urllib.parse import unquote, urlencode
 
@@ -39,9 +40,10 @@ def get(url, accept="application/json", rest=0.1):
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
+            print(f"HTTP {e.code}: again in {wait} s", flush=True)
             wait = max(wait, int(e.headers.get("Retry-After") or 0) if (e.headers.get("Retry-After") or "").isdigit() else 0)
-        except OSError:
-            pass
+        except OSError as e:
+            print(f"{type(e).__name__}: again in {wait} s", flush=True)
         if wait > 1000:
             raise SystemExit(f"giving up on {url[:120]}")
         time.sleep(wait)
@@ -75,19 +77,20 @@ def films(folder):
     out = folder / "films.json"
     if out.exists():
         return json.loads(out.read_text("utf-8"))
-    found, year = {}, time.gmtime().tm_year
-    for first, last, langs in [(1890, 1959, 15), (1960, 1979, 15), (1980, 1989, 15), (1990, 1999, 15), (2000, 2004, 15), (2005, 2009, 15),
-                               (2010, 2014, 15), (2015, 2018, 14), (2019, year - 3, 12), (year - 2, year, 6)]:
-        # The dates first: the other way round the query service runs out of time.
-        for r in sparql(f"""SELECT ?f ?imdb ?n ?a (MIN(YEAR(?d)) AS ?y) WHERE {{
-              VALUES ?t {{ {FILM_TYPES} }} ?f wdt:P31 ?t; wdt:P345 ?imdb; wikibase:sitelinks ?n; wdt:P577 ?d.
-              FILTER(?n >= {langs} && YEAR(?d) >= {first} && YEAR(?d) <= {last})
-              ?a schema:about ?f; schema:isPartOf <https://en.wikipedia.org/>. }} GROUP BY ?f ?imdb ?n ?a"""):
-            if IMDB.fullmatch(r["imdb"]):
-                old = found.get(r["imdb"])
-                found[r["imdb"]] = {"id": r["imdb"], "page": unquote(r["a"].rsplit("/", 1)[1]).replace("_", " "), "langs": int(r["n"]),
-                                    "year": min(int(r["y"]), old["year"] if old else 9999), "genres": [], "item": r["f"].rsplit("/", 1)[1]}
-        print(f"films to {last}: {len(found)}", flush=True)
+    found, now = {}, time.gmtime().tm_year
+    # A year at a time, by the service's index of dates: wider questions run out of time there.
+    for year in [1900, *range(1920, now + 1)]:
+        langs, end = 15 if year < now - 8 else 12 if year < now - 2 else 6, 1920 if year == 1900 else year + 1
+        for r in sparql(f"""SELECT DISTINCT ?f ?imdb ?n ?a WHERE {{
+              ?f wdt:P577 ?d. hint:Prior hint:rangeSafe true.
+              FILTER(?d >= "{year}-01-01T00:00:00Z"^^xsd:dateTime && ?d < "{end}-01-01T00:00:00Z"^^xsd:dateTime)
+              ?f wikibase:sitelinks ?n. FILTER(?n >= {langs}) ?f wdt:P345 ?imdb. VALUES ?t {{ {FILM_TYPES} }} ?f wdt:P31 ?t.
+              ?a schema:about ?f; schema:isPartOf <https://en.wikipedia.org/>. }}"""):
+            if IMDB.fullmatch(r["imdb"]):   # years come in order, so a film keeps its first one
+                found.setdefault(r["imdb"], {"id": r["imdb"], "page": unquote(r["a"].rsplit("/", 1)[1]).replace("_", " "), "langs": int(r["n"]),
+                                             "year": year, "genres": [], "item": r["f"].rsplit("/", 1)[1]})
+        if year % 10 == 0:
+            print(f"films to {year}: {len(found)}", flush=True)
     items = {f["item"]: f for f in found.values()}   # genres apart: with them the queries above run out of time too
     keys = sorted(items)
     for n in range(0, len(keys), 300):
@@ -98,29 +101,56 @@ def films(folder):
     return list(found.values())
 
 
+def plain(text):
+    """Wikitext as plain text: good enough for words."""
+    text = re.sub(r"<!--.*?-->|<ref[^>/]*/>|<ref.*?</ref>|<(?:gallery|math|timeline).*?</(?:gallery|math|timeline)>", " ", text, flags=re.S | re.I)
+    for _ in range(8):   # innermost first
+        text, n = re.subn(r"\{\{[^{}]*\}\}|\{\|[^{}]*?\|\}", " ", text)
+        if not n:
+            break
+    text = re.sub(r"\[\[(?:File|Image|Category):[^\[\]]*(?:\[\[[^\[\]]*\]\][^\[\]]*)*\]\]", " ", text, flags=re.I)
+    text = re.sub(r"\[\[(?:[^\[\]|]*\|)?([^\[\]|]*)\]\]", r"\1", text)
+    text = re.sub(r"\[https?://\S+ ?([^\]]*)\]|<[^>]+>|'{2,}", lambda m: m.group(1) or " ", text)
+    return unescape(re.sub(r"\s+", " ", re.sub(r"^=+.*?=+\s*$", " ", text, flags=re.M))).strip()
+
+
 def about(text):
     """The introduction and the part of an article that says what happens."""
-    parts = re.split(r"^== ([^=].*?) ==$", text, flags=re.M)
+    parts = re.split(r"^==([^=].*?)==\s*$", text, flags=re.M)
     plot = next((parts[i + 1] for i in range(1, len(parts) - 1, 2) if ABOUT.search(parts[i])), "")
-    clean = lambda t: re.sub(r"\s+", " ", re.sub(r"^=+.*?=+$", " ", t, flags=re.M)).strip()  # noqa: E731
-    return {"intro": clean(parts[0])[:1500], "plot": clean(plot)[:6000]}
+    return {"intro": plain(parts[0])[:1500], "plot": plain(plot)[:6000]}
 
 
 def texts(folder, wanted):
+    """50 articles a request, as the API asks for, and at the pace it allows without an account (10 a minute)."""
     out, have = folder / "films.jsonl", set()
     if out.exists():
         with open(out, encoding="utf-8") as f:
             have = {json.loads(row)["id"] for row in f if row.endswith("\n")}
+    left = [x for x in sorted(wanted, key=lambda x: -x["langs"]) if x["id"] not in have]
     with open(out, "a", encoding="utf-8") as f:
-        for n, film in enumerate(x for x in sorted(wanted, key=lambda x: -x["langs"]) if x["id"] not in have):
-            body = get("https://en.wikipedia.org/w/api.php?" + urlencode({
-                "action": "query", "format": "json", "formatversion": 2, "prop": "extracts", "explaintext": 1, "redirects": 1,
-                "maxlag": 5, "titles": film["page"]}))
-            pages = json.loads(body).get("query", {}).get("pages") or [{}]
-            f.write(json.dumps({**film, **about(pages[0].get("extract") or "")}, ensure_ascii=False) + "\n")
+        while left:
+            some, got = {x["page"]: x for x in left[:50]}, {}
+            data = json.loads(get("https://en.wikipedia.org/w/api.php?" + urlencode({
+                "action": "query", "format": "json", "formatversion": 2, "prop": "revisions", "rvprop": "content", "rvslots": "main",
+                "redirects": 1, "maxlag": 5, "titles": "|".join(some)}), rest=6.5))
+            query = data.get("query", {})
+            names = {r["to"]: r["from"] for key in ("normalized", "redirects") for r in query.get(key) or []}
+            for page in query.get("pages") or []:
+                name = page["title"]
+                while name not in some and name in names:
+                    name = names[name]
+                if name in some and (page.get("revisions") or page.get("missing")):
+                    got[name] = page["revisions"][0]["slots"]["main"].get("content", "") if page.get("revisions") else ""
+            if not got:   # nothing to be had for these names
+                got = dict.fromkeys(some, "")
+            for name, text in got.items():   # a long answer is cut short: the rest is asked for again
+                f.write(json.dumps({**some[name], **about(text)}, ensure_ascii=False) + "\n")
             f.flush()
-            if n % 500 == 0:
-                print(f"films: {len(have) + n} of {len(wanted)}", flush=True)
+            done = {some[name]["id"] for name in got}
+            left = [x for x in left if x["id"] not in done]
+            if len(left) % 1000 < 50:
+                print(f"films: {len(left)} left", flush=True)
 
 
 if __name__ == "__main__":

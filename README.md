@@ -28,6 +28,7 @@ them in a signed header), so it has no sign-in of its own. It is the movie and T
 
 - [Features](#features)
 - [How it works](#how-it-works)
+- [Finding by story](#finding-by-story)
 - [Players](#players)
 - [Live sports](#live-sports)
 - [Requirements](#requirements)
@@ -54,11 +55,12 @@ them in a signed header), so it has no sign-in of its own. It is the movie and T
 
 **Finding titles**
 - **Browse**: movies or series; popular, top rated or new (by year); filtered by genre; endless scroll.
-- **Search**: movies and series by title. Cast names on a title page search too.
+- **Search**: movies and series by title, and below them the ones whose story fits what was typed ("a man lives the
+  same day over and over"). Cast names on a title page search too. See [Finding by story](#finding-by-story).
 - **Title pages** (`/movie/<imdb id>`, `/series/<imdb id>?s=N`): backdrop, logo, details, cast, YouTube trailer,
   My list and Mark watched. For a series: every season and episode with air dates, a watched tick per episode
   (marking one can mark every earlier aired one too), and the main button set to Resume, Watch the next episode, or
-  All caught up. **More like this** from the same genre.
+  All caught up. **More like this**: the nearest by story and genre.
 
 **Player** (`/watch/movie/<id>`, `/watch/series/<id>/<season>/<episode>?p=<server>`)
 - The chosen embed player full screen, a **server switcher** (a green or red dot shows whether the server's own check
@@ -106,6 +108,27 @@ flowchart LR
   scores wait at most 6 seconds.
 - A save made while Cinemeta is down still goes through, with the title name and pictures stored before (or the bare
   id until the next save).
+
+## Finding by story
+
+`catalogue.bin` holds about 16,700 films and 8,000 series: names, years, genres, a small word vector each, which words
+occur in each description, and each title's nearest ones. No descriptions. [`discover.py`](discover.py) maps it
+read-only and reads it all per search (about 0.2 s, one at a time, kept for 6 hours): no model server, database
+extension or job. Newer titles are found by name only until it is made again; their "More like this" goes by
+Cinemeta's description. Without the file, search is by title and "More like this" is the genre's popular list.
+
+Of 26 descriptions written beforehand and not used for tuning, 22 find their title in the first ten, 16 in first place (2026-12-24).
+
+It is made by hand, once or twice a year (numpy is needed only here):
+
+```sh
+python scripts/fetch_catalogue.py <folder outside the repo>      # about an hour, at the pace the sources allow
+python scripts/build_catalogue.py <folder> --check
+```
+
+Sources: [TVmaze](https://www.tvmaze.com) and [Wikipedia](https://en.wikipedia.org) (both
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), [Wikidata](https://www.wikidata.org) (CC0).
+`catalogue.bin` is under CC BY-SA 4.0. The word model `search_model.bin` is minishlab/potion-base-8M (MIT).
 
 ## Players
 
@@ -268,6 +291,8 @@ All answers are JSON unless noted. "Session" means a valid gateway assertion, or
 | GET | `/api/catalog?type=&list=&genre=&skip=` | session | `type` = `movie` or `series`; `list` = `popular`, `top`, `new`; `genre` from `/api/genres` (a year for `new`); `skip` up to 2000 |
 | GET | `/api/genres` | session | the genre lists for movies and series |
 | GET | `/api/search?q=` | session | movies and series (2 to 100 characters) |
+| GET | `/api/about?q=` | session | titles whose story fits the words (two or more) |
+| GET | `/api/like?type=&id=` | session | up to 24 titles like this one |
 | GET | `/api/meta?type=&id=[&refresh=1]` | session | one title with episodes, plus your `state` (blank for guests) |
 | GET | `/api/airing` | session | episodes that aired today and yesterday |
 | GET | `/api/sports[?scores=0]` | session | live and upcoming events with feeds and scores |
@@ -412,7 +437,7 @@ SPHERE_PG=off WESTVIEWER_DATA=./data python server.py --port 8871 --no-checks
 The [`Dockerfile`](Dockerfile) builds a small image from a digest-pinned `python:3.13-slim-trixie` base:
 
 - installs `requirements.txt` with `--require-hashes --only-binary=:all:` (wheels only),
-- copies only `server.py`, `sphere_auth.py`, `sphere_errors.py`, `sphere_kit.py`, `sphere_pg.py`, `watch_state.py`, `web/` and the built
+- copies only `server.py`, `sphere_auth.py`, `sphere_errors.py`, `sphere_kit.py`, `sphere_pg.py`, `sphere_search.py`, `watch_state.py`, `discover.py`, the two `.bin` files, `web/` and the built
   `firetv/WestTV.apk` (no local data),
 - sets `SPHERE_LOG_STDOUT=1`, `WESTVIEWER_BIND=0.0.0.0`, `WESTVIEWER_DATA=/data`,
 - runs as user `10001:10001` on port `8870`.
@@ -455,6 +480,8 @@ for the container deployment. Restart it through the task, not by killing the pr
 ```
 .
 ├── server.py          the whole server: routes, Cinemeta, TVmaze, sports, players, list and progress, access checks
+├── discover.py        finding by story and "More like this", from catalogue.bin (made by scripts/)
+├── sphere_search.py   words and vectors (same file in the manga and anime repos), with search_model.bin
 ├── watch_state.py     the rules for places, watched marks and watching again (docs/progress.md)
 ├── sphere_pg.py       PostgreSQL key/JSON store with migrations, pooling, health and the JSON fallback
 ├── sphere_auth.py     verifier for the gateway's X-Sphere-Auth assertion (generated, do not edit)

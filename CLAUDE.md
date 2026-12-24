@@ -34,6 +34,10 @@ PostgreSQL. This repo is PUBLIC. Machine-specific facts (paths, secrets, tasks) 
   `clients/` and checked for drift. Change them there and sync.
 - `sphere_pg.py` is the same file in manga, west and anime: change one, copy it to the other two. Use
   `KV.change_one` for a one-key save; `KV.change` locks the whole table.
+- `sphere_search.py` and `search_model.bin` are the same files in manga, anime and west: change one, copy it to the other
+  two. Search by story uses only TVmaze, Wikipedia and Wikidata: TMDB's terms forbid derived data and machine learning,
+  IMDb's any online film database. Keep the attribution line on the search page. After changing `discover.py`,
+  `build_catalogue.py` or the word model, make `catalogue.bin` again and read the `--check` figures.
 - `requirements.txt` is hash-pinned (the image installs with `--require-hashes`); take new hashes from PyPI (see
   its header) instead of loosening a pin.
 - Loopback POSTs need the `X-West-Token` local token; a browser tab on this PC can read but not change. Keep

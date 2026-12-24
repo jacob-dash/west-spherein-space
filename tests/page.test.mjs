@@ -121,7 +121,7 @@ async function device({ tv = false } = {}) {
         window.dispatchEvent(new MessageEvent("message", { data: ${JSON.stringify(message)}, source: f.contentWindow })); })()`);
     /** The player reports its position, as VidLink does (or, in the TV app, as the app's frame script does). */
     t.plays = async (time, duration, event = "timeupdate") => {
-        await until("the player", () => t.run(`!!document.querySelector("#player iframe") && !!player?.gate`));
+        await until("the player", () => t.run(`!!document.querySelector("#player iframe") && !!player`));
         await say(tv ? { westtv: "status", t: time, d: duration, paused: event === "pause", ended: event === "ended" }
             : { type: "PLAYER_EVENT", data: { event, currentTime: time, duration } });
     };
@@ -286,6 +286,22 @@ test("the title page follows a watched mark", async () => {
     await tab.shows("Play S1 · E1");
     await tab.click('.check[data-s="1"][data-e="1"]');
     await tab.shows("Watch S1 · E2");
+});
+
+test("a description finds the film, nothing found says so", async () => {
+    tab = await device();
+    await tab.open("/search?q=" + encodeURIComponent("a boy sees dead people"));
+    await tab.shows("By the story");
+    await tab.shows("The Sixth Sense");
+    await tab.shows("CC BY-SA 4.0");
+    await tab.open("/search?q=zzqxv");
+    await tab.shows("Nothing found");
+});
+
+test("More like this comes from the catalogue", async () => {
+    tab = await device();
+    await tab.open("/movie/tt0107290");   // Jurassic Park (the stand-in source calls every film "A Film")
+    await tab.shows("The Lost World: Jurassic Park");
 });
 
 test("TV remote: resume from Continue, and the player is taken to the place", async () => {
