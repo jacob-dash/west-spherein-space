@@ -239,9 +239,18 @@ def fetch_json(url, **kw):
         raise Upstream(f"{urlsplit(url).netloc} sent no JSON") from None
 
 
+class _Flight:
+    """One answer being made: whoever asked for the same key meanwhile gets this answer, or this error."""
+    __slots__ = ("done", "value", "error")
+
+    def __init__(self):
+        self.done, self.value, self.error = threading.Event(), None, None
+
+
 class TTLCache:
-    """key -> value for a while. Requests for the same missing key at the same time wait for one answer.
-    A value that cannot be fetched again is served stale for up to a day rather than failing."""
+    """key -> value for a while. Requests for the same missing key at the same time wait for one answer, and when
+    making it fails they all get that failure at once instead of each trying the slow source again in turn (the same
+    as anime's). A value that cannot be fetched again is served stale for up to a day rather than failing."""
 
     KEEP = 86400
 
@@ -252,29 +261,41 @@ class TTLCache:
         if not force and (hit := self.fresh(key, seconds)):
             return hit[1]
         with self.lock:
-            gate = self.pending.setdefault(key, threading.Lock())
+            flight = self.pending.get(key)
+            mine = flight is None
+            if mine:
+                flight = self.pending[key] = _Flight()
+        if not mine:
+            flight.done.wait()
+            if flight.error is not None:
+                raise flight.error
+            return flight.value
         try:
-            with gate:
-                if not force and (hit := self.fresh(key, seconds)):
-                    return hit[1]
-                try:
-                    value = make()
-                except Problem:
-                    raise
-                except Exception as e:   # noqa: BLE001 - unreachable, or an answer of a shape the code did not expect
-                    if not isinstance(e, Upstream):
-                        log(f"[cache] {key[0]}: {type(e).__name__}: {str(e)[:160]}")
-                    if (old := self.fresh(key, self.KEEP)) is not None:
-                        return old[1]
-                    if isinstance(e, Upstream):
-                        raise
-                    raise Upstream(f"{key[0]}: unexpected answer") from None
-                self.put(key, value)
-                return value
+            flight.value = self._make(key, make)
+            return flight.value
+        except BaseException as e:
+            flight.error = e
+            raise
         finally:
             with self.lock:
-                if self.pending.get(key) is gate:
-                    del self.pending[key]
+                self.pending.pop(key, None)
+            flight.done.set()
+
+    def _make(self, key, make):
+        try:
+            value = make()
+        except Problem:
+            raise
+        except Exception as e:   # noqa: BLE001 - unreachable, or an answer of a shape the code did not expect
+            if not isinstance(e, Upstream):
+                log(f"[cache] {key[0]}: {type(e).__name__}: {str(e)[:160]}")
+            if (old := self.fresh(key, self.KEEP)) is not None:
+                return old[1]
+            if isinstance(e, Upstream):
+                raise
+            raise Upstream(f"{key[0]}: unexpected answer") from None
+        self.put(key, value)
+        return value
 
     def fresh(self, key, seconds):
         hit = self.data.get(key)
@@ -563,20 +584,22 @@ def catalog(kind, which, genre="", skip=0):
 
 
 def search(q):
-    def run():
-        out = []
+    """Films and series by title. Nothing found is an answer; only both lookups failing is an outage. Each half is
+    kept on its own, so one that failed is asked again next time instead of staying empty for an hour."""
+    def find(kind):
         # safe="": a "/" or ".." in the search text must stay part of the text, not become part of the path.
-        futures = {k: pool.submit(fetch_json, f"{CINEMETA}/catalog/{k}/top/search={quote(q, safe='')}.json") for k in TYPES}
-        for k, f in futures.items():
-            try:
-                out.append(cards(f.result().get("metas"), k))
-            except Upstream as e:
-                log(f"[search] {k}: {e}")
-                out.append([])
-        if not any(out):
-            raise Upstream("search failed")
-        return {"movies": out[0], "series": out[1]}
-    return cache.get(("search", q.lower()), 3600, run)
+        url = f"{CINEMETA}/catalog/{kind}/top/search={quote(q, safe='')}.json"
+        return cache.get(("search", kind, q.lower()), 3600, lambda: cards(fetch_json(url).get("metas"), kind))
+    out, failed = {}, None
+    for kind, job in {k: pool.submit(find, k) for k in TYPES}.items():
+        try:
+            out[kind] = job.result()
+        except Upstream as e:
+            log(f"[search] {kind}: {e}")
+            out[kind], failed = [], e
+    if failed and not any(out.values()):
+        raise failed
+    return {"movies": out["movie"], "series": out["series"]}
 
 
 def iso_ts(text):
