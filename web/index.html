@@ -302,6 +302,90 @@ async function api(path, body) {
     if (!r.ok) throw new Error(j.error || `Error ${r.status}`);
     return j;
 }
+
+// ---------- outbox ----------
+// What the player has to report (docs/progress.md) goes through here. Each report is kept in this browser until the
+// server has said it has it, and sent again after a lost connection, an ended sign-in or a closed page. Sending one
+// twice does no harm: the server knows them by the sitting ("sid") and its count ("n"). Each says how long ago it
+// happened, so it takes its place among what other devices did meanwhile.
+const outbox = (() => {
+    const PRE = "west.out.", KEEP = 30 * 864e5, spare = new Map(), done = new Map(), beaconed = new Set();
+    let running = null, timer = 0, wait = 0;
+    const put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { spare.set(k, v); } };
+    const drop = (k) => { spare.delete(k); try { localStorage.removeItem(k); } catch {} };
+    const list = () => {
+        const out = [...spare];
+        try {
+            for (const k of Object.keys(localStorage)) {
+                if (!k.startsWith(PRE)) continue;
+                let v = null;
+                try { v = JSON.parse(localStorage.getItem(k)); } catch {}
+                if (v?.body && Date.now() - v.at < KEEP) out.push([k, v]); else drop(k);
+            }
+        } catch {}
+        return out.sort((a, b) => a[1].at - b[1].at || (a[1].body.n || 0) - (b[1].body.n || 0));
+    };
+    const payload = (v) => JSON.stringify({ ...v.body, age: Date.now() - v.at });
+    const isEnd = (b) => b.on || (b.d > 0 && b.t / b.d >= 0.9) || (b.ended && nearEnd(b.t, b.d));
+    const unit = (b) => `${b.id} ${b.s} ${b.e}`;
+    // "ok", "stop" (no connection, or not signed in: later) or "skip" (this one failed, the others may not)
+    async function post(k, v) {
+        const cut = new AbortController(), t = setTimeout(() => cut.abort(), 15000);
+        try {
+            const r = await fetch(v.path, { method: "POST", headers: { "Content-Type": "application/json" }, body: payload(v), signal: cut.signal });
+            if (r.status === 401 || r.redirected) return "stop";
+            const refused = [400, 404, 413].includes(r.status);   // it will never be taken
+            if (!r.ok && !refused) return "skip";
+            const j = refused ? {} : await r.json();
+            if (j.guest) return "stop";   // the owner's reports wait for the owner
+            drop(k);
+            done.get(k)?.(j);
+            return "ok";
+        } catch { return "stop"; } finally { clearTimeout(t); }
+    }
+    async function run() {
+        const failed = new Set();
+        let stop = false;
+        for (let next; !stop && (next = list().find(([k]) => !failed.has(k)));) {
+            const r = await post(...next);
+            if (r !== "ok") failed.add(next[0]);
+            stop = r === "stop";
+        }
+        clearTimeout(timer);
+        wait = failed.size ? Math.min(60000, wait * 2 || 5000) : 0;
+        if (wait) timer = setTimeout(send, wait);
+    }
+    function send() { return running = running || run().finally(() => { running = null; }); }
+    addEventListener("online", () => { wait = 0; send(); });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) send(); });
+    return {
+        send,
+        add(path, body, then) {
+            const k = `${PRE}${body.sid}.${body.n}`;
+            for (const [old, v] of list()) {   // the newest report of a sitting is enough, but a finish is kept
+                if (v.body.sid === body.sid && unit(v.body) === unit(body) && !isEnd(v.body)) drop(old);
+            }
+            put(k, { path, body, at: Date.now() });
+            if (then) done.set(k, then);
+            send();
+        },
+        // The page is going away: nobody will hear the answers, so they stay here and go again next time.
+        beacon() {
+            for (const [k, v] of list().slice(-10)) {
+                if (beaconed.has(k) || !navigator.sendBeacon) continue;
+                beaconed.add(k);
+                navigator.sendBeacon(v.path, new Blob([payload(v)], { type: "application/json" }));
+            }
+        },
+        // Everything sent, or a moment waited, before asking the server where something stands.
+        settle: () => list().length ? Promise.race([send(), new Promise((r) => setTimeout(r, 2500))]) : Promise.resolve(),
+        // The place of a report still waiting here (0 after a finish), or null.
+        place(id, s, e) {
+            const mine = list().filter(([, v]) => unit(v.body) === `${id} ${s} ${e}` && !v.body.open).pop();
+            return mine ? (isEnd(mine[1].body) ? 0 : mine[1].body.t) : null;
+        },
+    };
+})();
 document.addEventListener("error", (e) => { if (e.target.tagName === "IMG") e.target.classList.add("broken"); }, true);
 
 // ---------- formatting ----------
@@ -319,7 +403,8 @@ function dayLabel(ts) {
 const shortDate = (ts) => new Date(ts * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 const clock = (ts) => new Date(ts * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const mins = (t) => { t = Math.round(t / 60); return t >= 60 ? `${Math.floor(t / 60)}h ${t % 60}m` : `${t}m`; };
-const watchUrl = (it, s, e, t) => it.type === "movie" ? `/watch/movie/${it.id}${t ? `?t=${Math.floor(t)}` : ""}` : `/watch/series/${it.id}/${s}/${e}${t ? `?t=${Math.floor(t)}` : ""}`;
+// No time in the link: the player asks for the saved place, so an old link or a reload never goes back to an old one.
+const watchUrl = (it, s, e) => it.type === "movie" ? `/watch/movie/${it.id}` : `/watch/series/${it.id}/${s}/${e}`;
 
 // ---------- pieces ----------
 function cardHTML(it, extra = {}) {
@@ -464,7 +549,7 @@ async function home(tok) {
         + railHTML("tm", "Top rated movies", skeletons(8, "p"), "/browse?type=movie&list=top");
     restoreScroll();
     const live = () => tok === navTok;
-    api("/api/continue").then((r) => live() && fillRail($("#cont"), contHTML(r.items))).catch(() => live() && fillRail($("#cont"), ""));
+    outbox.settle().then(() => api("/api/continue")).then((r) => live() && fillRail($("#cont"), contHTML(r.items))).catch(() => live() && fillRail($("#cont"), ""));
     api("/api/sports").then((r) => {
         if (!live()) return;
         const now = r.events.filter((e) => e.live && !e.always);
@@ -487,11 +572,11 @@ function contHTML(items) {
     return items.map((it) => {
         const pct = it.d ? (it.t / it.d) * 100 : 0;
         if (it.type === "movie") {
-            return wideHTML(it, watchUrl(it, 0, 0, it.t), it.name, pct ? `${mins(it.d - it.t)} left` : "Movie", it.bg || it.poster, { full: !!it.bg, pct, hide: it.id });
+            return wideHTML(it, watchUrl(it), it.name, pct ? `${mins(it.d - it.t)} left` : "Movie", it.bg || it.poster, { full: !!it.bg, pct, hide: it.id });
         }
         const sub = `${epCode(it.s, it.e)}${it.ep ? " · " + it.ep : ""}`;
         const tag = it.new > 1 ? `${it.new} new` : it.new || it.fresh ? "New" : "";
-        return wideHTML(it, watchUrl(it, it.s, it.e, it.t), it.name, sub, it.thumb || it.bg || it.poster, { full: !!(it.thumb || it.bg), pct, hide: it.id, tag, tagClass: "accent" });
+        return wideHTML(it, watchUrl(it, it.s, it.e), it.name, sub, it.thumb || it.bg || it.poster, { full: !!(it.thumb || it.bg), pct, hide: it.id, tag, tagClass: "accent" });
     }).join("");
 }
 function heroFrom(items, tok) {
@@ -584,6 +669,7 @@ async function titleView(tok, type, id, q) {
     setTab("");
     const s = page("over flush");
     s.innerHTML = `<div class="hero title"><div class="hin pad"><h1>&nbsp;</h1></div></div>`;
+    await outbox.settle();
     const m = await api(`/api/meta?type=${type}&id=${id}`);
     if (tok !== navTok) return;
     document.title = `${m.name} · West`;
@@ -592,23 +678,21 @@ async function titleView(tok, type, id, q) {
     const eps = (m.episodes || []);
     const now = Date.now() / 1000;
     const isAired = (x) => x.at && x.at <= now;
-    // What the main button plays: resume, the next unwatched aired episode, or the first one.
-    let playHref = watchUrl(m), playLabel = "Play";
-    if (type === "movie") {
-        if (st.t > 30 && !seen.has("movie")) { playHref = watchUrl(m, 0, 0, st.t); playLabel = `Resume · ${mins(st.d - st.t)} left`; }
-    } else {
-        const regular = eps.filter((x) => x.s > 0);
-        const cur = regular.find((x) => x.s === st.s && x.e === st.e);
-        let target = null;
-        if (cur && st.t > 30 && !seen.has(`${cur.s}:${cur.e}`)) { target = cur; playHref = watchUrl(m, cur.s, cur.e, st.t); playLabel = `Resume ${epCode(cur.s, cur.e)}`; }
-        else {
-            const lastIdx = regular.reduce((acc, x, k) => seen.has(`${x.s}:${x.e}`) ? k : acc, -1);
-            target = regular.slice(lastIdx + 1).find((x) => isAired(x) && !seen.has(`${x.s}:${x.e}`)) || null;
-            if (target) { playHref = watchUrl(m, target.s, target.e); playLabel = lastIdx >= 0 ? `Watch ${epCode(target.s, target.e)}` : "Play S1 · E1"; }
-            else if (regular.length && lastIdx >= 0) { playHref = ""; playLabel = "All caught up"; }
-            else if (regular.length) { const f = regular.find(isAired); if (f) playHref = watchUrl(m, f.s, f.e); else playHref = ""; }
-        }
-    }
+    // What the main button plays is worked out by the server (docs/progress.md): resume, the next episode, or nothing.
+    // A guest has no history there, so theirs is the first episode.
+    const playHTML = () => {
+        const up = st.up || (type === "movie" || seen.size ? null : eps.find((x) => x.s > 0 && isAired(x)));
+        if (type === "series" && !up) return `<span class="btn" aria-disabled="true">${seen.size ? "All caught up" : "Play"}</span>`;
+        const href = type === "movie" ? watchUrl(m) : watchUrl(m, up.s, up.e), ep = type === "movie" ? "" : " " + epCode(up.s, up.e);
+        const label = up?.t ? `Resume${ep}${type === "movie" && up.d ? ` · ${mins(up.d - up.t)} left` : ""}` : (seen.size && ep ? "Watch" : "Play") + ep;
+        return `<a class="btn primary" data-tv-autofocus href="${esc(href)}">${ICON.play}${esc(label)}</a>`
+            + (up?.t ? `<a class="btn ghost" href="${esc(href)}?t=0">Start over</a>` : "");
+    };
+    const drawPlay = (r) => {   // after a watched mark
+        st.up = r.up; st.places = r.places;
+        seen.clear(); r.seen.forEach((x) => seen.add(x));
+        $("#playBox", s).innerHTML = playHTML();
+    };
     const facts = [
         m.director?.length && `<div><b>Director</b>${esc(m.director.join(", "))}</div>`,
         m.writer?.length && `<div><b>Writer</b>${esc(m.writer.join(", "))}</div>`,
@@ -619,7 +703,7 @@ async function titleView(tok, type, id, q) {
     s.innerHTML = `<div class="hero title">${m.bg ? `<img class="hbg" src="${esc(m.bg.replace("/medium/", "/large/"))}" alt="">` : ""}<div class="hin pad">`
         + (m.logo ? `<img class="hlogo" src="${esc(m.logo)}" alt="${esc(m.name)}">` : `<h1>${esc(m.name)}</h1>`)
         + `<p class="hmeta">${metaBits.map((x) => `<span>${x}</span>`).join("")}</p><p class="htext">${esc(m.text)}</p>`
-        + `<div class="hbtns">${playHref ? `<a class="btn primary" data-tv-autofocus href="${esc(playHref)}">${ICON.play}${esc(playLabel)}</a>` : `<span class="btn" aria-disabled="true">${esc(playLabel)}</span>`}`
+        + `<div class="hbtns"><span id="playBox" style="display:contents">${playHTML()}</span>`
         + `<button class="btn ghost ${st.listed ? "on" : ""}" id="listBtn">${st.listed ? ICON.tick + "On my list" : ICON.plus + "My list"}</button>`
         + (type === "movie" ? `<button class="btn ghost ${seen.has("movie") ? "on" : ""}" id="seenBtn">${ICON.tick}${seen.has("movie") ? "Watched" : "Mark watched"}</button>` : "")
         + (m.trailers?.length ? `<button class="btn ghost" id="trailerBtn">${ICON.film}Trailer</button>` : "")
@@ -639,21 +723,21 @@ async function titleView(tok, type, id, q) {
     $("#seenBtn", s)?.addEventListener("click", async (e) => {
         const b = e.currentTarget, on = !b.classList.contains("on");
         b.disabled = true;
-        try { await api("/api/seen", { type, id, on }); b.classList.toggle("on", on); b.innerHTML = ICON.tick + (on ? "Watched" : "Mark watched"); }
+        try { drawPlay(await api("/api/seen", { type, id, on })); b.classList.toggle("on", on); b.innerHTML = ICON.tick + (on ? "Watched" : "Mark watched"); }
         catch (err) { alert(err.message); } finally { b.disabled = false; }
     });
     $("#trailerBtn", s)?.addEventListener("click", () => trailer(m.trailers[0]));
     if (type === "series" && eps.length) {
         const seasons = [...new Set(eps.map((x) => x.s))].sort((a, b) => (a === 0) - (b === 0) || a - b);
         const want = q.has("s") ? +q.get("s") : -1;
-        const curS = seasons.includes(want) ? want : seasons.includes(st.s) ? st.s : (seasons.find((x) => x > 0) ?? seasons[0]);
+        const curS = seasons.includes(want) ? want : seasons.includes(st.up?.s) ? st.up.s : seasons.includes(st.s) ? st.s : (seasons.find((x) => x > 0) ?? seasons[0]);
         const segs = $("#seasons", s);
         segs.innerHTML = seasons.map((n) => `<button data-s="${n}" aria-pressed="${n === curS}">${n === 0 ? "Specials" : "Season " + n}</button>`).join("");
         const renderSeason = (n) => {
             $$("button", segs).forEach((b) => b.setAttribute("aria-pressed", +b.dataset.s === n));
             $("#eps", s).innerHTML = eps.filter((x) => x.s === n).map((x) => {
-                const k = `${x.s}:${x.e}`, future = !isAired(x), href = watchUrl(m, x.s, x.e, (st.s === x.s && st.e === x.e && !seen.has(k)) ? st.t : 0);
-                const pct = st.s === x.s && st.e === x.e && st.d && !seen.has(k) ? (st.t / st.d) * 100 : 0;
+                const k = `${x.s}:${x.e}`, future = !isAired(x), href = watchUrl(m, x.s, x.e), at = st.places?.[k];
+                const pct = at && at[1] ? (at[0] / at[1]) * 100 : 0;
                 return `<div class="ep ${seen.has(k) ? "seen" : ""} ${future ? "future" : ""}"><a class="eshot" href="${href}">${x.thumb ? `<img loading="lazy" src="${esc(x.thumb)}" alt="">` : ""}<span class="num">E${x.e}</span>${pct ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</a>`
                     + `<div><a class="et" href="${href}">${esc(x.name)}</a><div class="em">${x.at ? (future ? "Airs " + dayLabel(x.at) : shortDate(x.at)) : "Date unknown"}${x.rating ? ` · <span class="star">★</span> ${esc(x.rating)}` : ""}</div>${x.text ? `<p class="ex">${esc(x.text)}</p>` : ""}</div>`
                     + (future ? "<span></span>" : `<button class="check" data-s="${x.s}" data-e="${x.e}" aria-pressed="${seen.has(k)}" aria-label="Watched">${ICON.tick}</button>`) + `</div>`;
@@ -669,7 +753,7 @@ async function titleView(tok, type, id, q) {
             b.disabled = true;
             try {
                 const r = await api("/api/seen", { type, id, s: +b.dataset.s, e: +b.dataset.e, on, upto });
-                seen.clear(); r.seen.forEach((x) => seen.add(x));
+                drawPlay(r);
                 renderSeason(+$("#seasons button[aria-pressed=true]", s).dataset.s);
             } catch (err) { alert(err.message); b.disabled = false; }
             void k;
@@ -1064,7 +1148,7 @@ function tvControls(root, o) {
 let providersCache = null, player = null;
 function stopPlayer() {
     if (!player) return;
-    player.flush(true);
+    player.flush();
     removeEventListener("message", player.onMsg);
     removeEventListener("keydown", player.onKey);
     clearInterval(player.timer);
@@ -1078,6 +1162,21 @@ function buildUrl(p, m, s, e, t) {
 // A player's "ended" counts only near the end of what it is playing (within 3 minutes, or past 90%):
 // an ad, a trailer or a stream that broke off also says "ended", and that must not mark it watched or skip ahead.
 const nearEnd = (t, d) => d > 0 && t > 0 && (d - t <= 180 || t / d >= 0.9);
+// Resuming at `from`: the player's first reports can still be from the start (it seeks a little later, or ignores the
+// start time), and saving those would lose the place. They count once playback is near it, was moved by hand, or has
+// gone on for two minutes from wherever it began.
+function resumeGate(from) {
+    let open = !(from > 0), first = null, last = null;
+    return (t) => {
+        if (open) return true;
+        if (first === null) first = last = t;
+        open = t >= from - 60 || Math.abs(t - last) > 30 || t - first > 120;
+        last = t;
+        return open;
+    };
+}
+addEventListener("pagehide", () => { player?.flush(); outbox.beacon(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) { player?.flush(); outbox.beacon(); } });
 // Players can be sandboxed (no pop-ups, no taking the page somewhere else). It is off unless switched on:
 // most players detect the sandbox attribute and refuse to play. With it on, one that refuses
 // can be let out on its own (store "unsandboxed": provider ids, or "site:<host>" for sports feeds).
@@ -1113,6 +1212,7 @@ async function watchView(tok, type, id, s, e, q) {
     const root = page("watching");
     root.innerHTML = `<div id="player"><div class="ptop"><button class="iconbtn" id="pBack" aria-label="Back">${ICON.back}</button><div class="ptitle"><b>Loading…</b><small>&nbsp;</small></div><div class="pacts"></div></div><div class="frame"><div class="msg">Loading…</div></div></div>`;
     $("#pBack").onclick = leave;
+    await outbox.settle();
     const [m, pr] = await Promise.all([api(`/api/meta?type=${type}&id=${id}`), providersCache ? Promise.resolve(providersCache) : api("/api/providers")]);
     providersCache = pr;
     if (tok !== navTok) return;
@@ -1129,27 +1229,33 @@ async function watchView(tok, type, id, s, e, q) {
     let prov = list.find((p) => p.id === saved) || list.find((p) => p.health?.ok) || list[0];
     const seenNow = new Set(m.state?.seen || []);
     const key = type === "movie" ? "movie" : `${s}:${e}`;
-    const startT = Number(q.get("t")) || 0;
+    // The saved place, unless the address asks for a time (0: from the start). That counts once: it is taken out of the
+    // address, so a reload goes on from where playback had come.
+    const startT = q.has("t") ? Math.max(0, Number(q.get("t")) || 0) : outbox.place(id, s, e) ?? m.state?.places?.[key]?.[0] ?? 0;
+    if (q.has("t")) { q.delete("t"); history.replaceState(history.state, "", location.pathname + (q.size ? "?" + q : "")); }
+    const sid = Array.from(crypto.getRandomValues(new Uint8Array(8)), (x) => x.toString(16).padStart(2, "0")).join("");
+    let n = 0;
+    const tell = (path, body, then) => { if (!document.documentElement.classList.contains("guest")) outbox.add(path, { type, id, s, e, ...body, sid, n: ++n }, then); };
     const acts = $(".pacts", root);
     acts.innerHTML = `<button class="btn" id="srvBtn">${ICON.server}<span class="lbl" id="srvName"></span></button>`
         + `<button class="btn ${seenNow.has(key) ? "on" : ""}" id="pSeen">${ICON.tick}<span class="lbl">${seenNow.has(key) ? "Watched" : "Mark watched"}</span></button>`
         + (nextEp ? `<button class="btn" id="pNext">${ICON.next}<span class="lbl">Next</span></button>` : "");
     const frame = $(".frame", root);
     const st = {
-        t: startT, d: 0, ended: false, lastSent: 0, sentT: -1, events: false,
-        flush(final) {
-            if (!st.events) return;
+        t: startT, d: 0, ended: false, lastSent: 0, sentT: -1, events: false, over: false,
+        flush() {
+            if (!st.events || st.over) return;
             if (Math.abs(st.t - st.sentT) < 5 && !st.ended) return;
-            const body = { type, id, s, e, t: Math.max(0, Math.min(st.t, 86400)), d: Math.max(0, Math.min(st.d, 86400)), ended: st.ended };
             st.sentT = st.t; st.lastSent = Date.now();
-            if (final && navigator.sendBeacon) navigator.sendBeacon("/api/progress", new Blob([JSON.stringify(body)], { type: "application/json" }));
-            else api("/api/progress", body).then((r) => { if (r.done) markSeenUI(true); }).catch(() => {});
+            tell("/api/progress", { t: Math.max(0, Math.min(st.t, 86400)), d: Math.max(0, Math.min(st.d, 86400)), ended: st.ended },
+                (r) => { if (r.done && player === st) markSeenUI(true); });
         },
     };
     player = st;
     const markSeenUI = (on) => { const b = $("#pSeen"); if (b) { b.classList.toggle("on", on); $(".lbl", b).textContent = on ? "Watched" : "Mark watched"; } seenNow[on ? "add" : "delete"](key); };
     // Opening a title puts it in history right away (the players that report nothing still leave a place to come back to).
-    api("/api/progress", { type, id, s, e, t: startT, d: 0, ended: false }).catch(() => {});
+    // It never says where: only the player knows that.
+    tell("/api/progress", { open: true });
     let iframe;
     const load = () => {
         $("#srvName").textContent = prov.name;
@@ -1164,11 +1270,13 @@ async function watchView(tok, type, id, s, e, q) {
         frame.append(iframe);
         st.events = false;
         st.resumeAt = st.t > 30 ? st.t : 0;
+        st.gate = resumeGate(st.resumeAt);
     };
     st.onMsg = (ev) => {
         if (!iframe || ev.source !== iframe.contentWindow) return;
         const r = readEvent(ev.data);
         if (!r) return;
+        if (!st.gate(r.t)) return;
         st.events = true;
         if (r.t) st.t = r.t;
         if (r.d) st.d = r.d;
@@ -1179,7 +1287,6 @@ async function watchView(tok, type, id, s, e, q) {
     st.timer = setInterval(() => st.flush(), 30000);
     st.onKey = (ev) => { if (ev.key === "Escape" && !$(".sheet", root)) leave(); };
     addEventListener("keydown", st.onKey);
-    addEventListener("pagehide", () => player && player.flush(true), { once: true });
     $("#srvBtn").onclick = () => {
         const open = $(".sheet", root);
         if (open) return open.remove();
@@ -1200,8 +1307,10 @@ async function watchView(tok, type, id, s, e, q) {
         const on = !seenNow.has(key);
         try { await api("/api/seen", { type, id, s, e, on }); markSeenUI(on); } catch (err) { alert(err.message); }
     });
-    const goNext = async () => {
-        if (!seenNow.has(key)) { try { await api("/api/seen", { type, id, s, e, on: true }); } catch {} }
+    const goNext = () => {
+        // Also one watched before: when watching again, this is what finishes it.
+        if (!st.ended) tell("/api/seen", { on: true });
+        st.over = true;
         go(watchUrl(m, nextEp.s, nextEp.e), true);
     };
     $("#pNext")?.addEventListener("click", goNext);
@@ -1233,6 +1342,7 @@ async function watchView(tok, type, id, s, e, q) {
                 st.resumeAt = 0;
                 return;
             }
+            if (!st.gate(v.t)) return;
             st.events = true; st.t = v.t; st.d = v.d;
             if ((v.ended && nearEnd(v.t, v.d)) || v.t / v.d > 0.985) { if (!st.ended) { st.ended = true; st.flush(); if (nextEp) upNext(); } return; }
             if (Date.now() - st.lastSent > 15000) st.flush();
