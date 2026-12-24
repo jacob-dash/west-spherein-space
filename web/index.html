@@ -382,10 +382,10 @@ const outbox = (() => {
         // Everything sent, or a moment waited, before asking the server where something stands.
         settle: () => list().length ? Promise.race([send(), new Promise((r) => setTimeout(r, 2500))]) : Promise.resolve(),
         // The place in a report still waiting here (0 after a finish), or null; also null when the server has heard of
-        // that episode since (`age`: how many ms ago).
-        place(id, s, e, age = Infinity) {
+        // that episode since (`age`: how many ms ago, in an answer asked for at `asked`: the time since does not count).
+        place(id, s, e, age = Infinity, asked = Date.now()) {
             const mine = list().filter(([, v]) => unit(v.body) === `${id} ${s} ${e}` && !v.body.open).pop()?.[1];
-            return mine && Date.now() - mine.at <= age ? (isEnd(mine.body) ? 0 : mine.body.t) : null;
+            return mine && asked - mine.at <= age ? (isEnd(mine.body) ? 0 : mine.body.t) : null;
         },
     };
 })();
@@ -1244,6 +1244,7 @@ async function watchView(tok, type, id, s, e, q) {
     root.innerHTML = `<div id="player"><div class="ptop"><button class="iconbtn" id="pBack" aria-label="Back">${ICON.back}</button><div class="ptitle"><b>Loading…</b><small>&nbsp;</small></div><div class="pacts"></div></div><div class="frame"><div class="msg">Loading…</div></div></div>`;
     $("#pBack").onclick = leave;
     await outbox.settle();
+    const asked = Date.now();
     const [m, pr] = await Promise.all([api(`/api/meta?type=${type}&id=${id}`), providersCache ? Promise.resolve(providersCache) : api("/api/providers")]);
     providersCache = pr;
     const mine = await me.then((r) => !r.guest && !r.local, () => true);   // else the server keeps nothing of ours
@@ -1264,7 +1265,7 @@ async function watchView(tok, type, id, s, e, q) {
     // The saved place, unless the address asks for a time (0: from the start). That counts once: it is taken out of the
     // address, so a reload goes on from where playback had come.
     const ms = oldState(m.state, type);
-    const startT = q.has("t") ? Math.max(0, Number(q.get("t")) || 0) : outbox.place(id, s, e, ms.ages?.[key]) ?? ms.places[key]?.[0] ?? 0;
+    const startT = q.has("t") ? Math.max(0, Number(q.get("t")) || 0) : outbox.place(id, s, e, ms.ages?.[key], asked) ?? ms.places[key]?.[0] ?? 0;
     if (q.has("t")) { q.delete("t"); history.replaceState(history.state, "", location.pathname + (String(q) ? "?" + q : "")); }
     const sid = Array.from(crypto.getRandomValues(new Uint8Array(8)), (x) => x.toString(16).padStart(2, "0")).join("");
     let n = 0;

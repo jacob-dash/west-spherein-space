@@ -94,6 +94,7 @@ async function device({ tv = false } = {}) {
             : ["Fetch.continueRequest", { requestId }];
         if (url.host === "player.test") t.players.push(url.pathname + url.search);
         if (request.method === "POST" && !t.offline) t.posts.push(url.pathname);
+        if (url.pathname === t.slow) await sleep(1500);
         await send(...answer).catch(() => {});
     };
     listeners.add(on);
@@ -212,7 +213,8 @@ test("a lost connection loses nothing", async () => {
     await tab.plays(2000, 6000, "pause");
     await sleep(200);
     assert.equal(place(await film(), "movie"), 300);
-    // still offline, reloaded: the browser knows better than the server
+    // still offline, reloaded: the browser knows better than the server, also when the page takes its time to load
+    tab.slow = "/api/providers";
     await tab.reload();
     assert.equal(await tab.startedAt(), 2000);
     tab.offline = false;
