@@ -19,7 +19,8 @@ import sphere_search
 FILE = Path(__file__).resolve().parent / "catalogue.bin"
 MAGIC = b"WSC1"
 SCALE = 400.0           # a unit vector's numbers times this fit a signed byte
-MEANING_WEIGHT = 1.5
+MEANING_WEIGHT = 1.0
+KNOWN_WEIGHT = 0.2      # a well-known title before an obscure one that fits as well
 FLOOR = 0.6             # below this share of the best score it is noise
 LIKE = 24
 
@@ -47,6 +48,7 @@ class Catalogue:
         self.cards, self.card_at = part("cards", "B"), part("card_at", "I")
         self.ids, self.id_rows = part("ids", "I"), part("id_rows", "H")
         self.vectors, self.near = part("vectors", "b"), part("near", "H")
+        self.known = part("known", "B")   # how well known, 0 to 200
         self.terms, self.term_at = part("terms", "I"), part("term_at", "I")
         self.post_rows, self.post_weights = part("post_rows", "H"), part("post_weights", "B")
 
@@ -72,7 +74,7 @@ class Catalogue:
             return None
         dims, vectors = self.dims, self.vectors
         near = [math.sumprod(q, vectors[i:i + dims]) for i in range(0, self.count * dims, dims)]
-        out = [MEANING_WEIGHT * n / SCALE ** 2 for n in near]
+        out = [MEANING_WEIGHT * n / SCALE ** 2 + KNOWN_WEIGHT * k / 100 for n, k in zip(near, self.known)]
         if not by_words:
             return out
         word = [0.0] * self.count
