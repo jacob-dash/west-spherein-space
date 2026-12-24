@@ -1,2 +1,4 @@
 # Hook scripts run under sh: keep them LF on every checkout.
 .githooks/* text eol=lf
+# The word model and the catalogue (discover.py).
+*.bin binary
