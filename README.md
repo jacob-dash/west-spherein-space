@@ -60,9 +60,12 @@ them in a signed header), so it has no sign-in of its own. It is the movie and T
   (marking one can mark every earlier aired one too), and the main button set to Resume, Watch the next episode, or
   All caught up. **More like this** from the same genre.
 
-**Player** (`/watch/movie/<id>`, `/watch/series/<id>/<season>/<episode>?t=<seconds>&p=<server>`)
+**Player** (`/watch/movie/<id>`, `/watch/series/<id>/<season>/<episode>?p=<server>`)
 - The chosen embed player full screen, a **server switcher** (a green or red dot shows whether the server's own check
   reached that player lately), Mark watched and Next episode.
+- It starts where you stopped, on whichever device that was; `?t=<seconds>` starts somewhere else once (`?t=0`, the
+  **Start over** button). Reports are kept in the browser until the server has them, so a lost connection costs nothing.
+  Watching something again works like the first time. The rules: [docs/progress.md](docs/progress.md).
 - Players that report their position (VidLink, VidFast, Videasy, through `postMessage`) keep your place, count past
   90% as watched, and offer the next episode with a 10-second countdown. A player's "ended" message counts only
   within 3 minutes of the end or past 90%, so an ad or a broken stream saying "ended" early is ignored.
@@ -88,7 +91,7 @@ flowchart LR
     S --> TM["TVmaze schedule"]
     S --> PPV["ppv.st stream list"]
     S --> ESPN["ESPN scoreboard"]
-    S --> PG[("PostgreSQL<br/>list_items, progress")]
+    S --> PG[("PostgreSQL<br/>list_items, watch")]
     B -. "iframe, by IMDb / TMDB id" .-> P["Embed players<br/>(VidLink, VidSrc, ...)"]
     B -. "posters, backdrops" .-> IMG["metahub / TVmaze images"]
 ```
@@ -233,13 +236,14 @@ python server.py --import-legacy ./old-data
 
 ### Storage
 
-PostgreSQL holds two key / JSON-document tables, one row per title, created by the server's migrations at start
+PostgreSQL holds key / JSON-document tables, one row per title, created by the server's migrations at start
 (under an advisory lock, recorded in `schema_migrations`):
 
 | Table | Key | Value |
 |---|---|---|
 | `list_items` | IMDb id | type, name, poster, year, when it was added |
-| `progress` | IMDb id | type, name, pictures, current season / episode, position and length, watched episodes (`"s:e"` or `"movie"` with a time), hidden flag |
+| `watch` | IMDb id | type, name, pictures, a place per episode, watched marks, what was played last ([docs/progress.md](docs/progress.md)) |
+| `progress` | IMDb id | the same in the form used before December 2026, written along so that version can be put back |
 
 Each save reads and locks only its own row, so saves of different titles never wait on each other. If the database
 can't be reached, `/healthz` answers 503 and requests that need it answer 503. If the JSON files were already
@@ -274,8 +278,8 @@ All answers are JSON unless noted. "Session" means a valid gateway assertion, or
 | GET | `/api/tvstat?ev=&q=&played=&stalled=&stalls=&low=&size=&drop=&act=` | session | the Fire TV app's playback numbers, written to the log |
 | POST | `/api/list` | owner | `{type, id, on}`: add to or remove from My list |
 | POST | `/api/hide` | owner | `{type, id}`: hide a title from Continue watching |
-| POST | `/api/progress` | owner | `{type, id, s, e, t, d, ended}`: where playback is (guests: accepted and dropped) |
-| POST | `/api/seen` | owner | `{type, id, s, e, on, upto}`: mark an episode or movie watched or not; `upto` also marks earlier aired episodes |
+| POST | `/api/progress` | owner | `{type, id, s, e, t, d, ended, age, sid, n}`: where playback is, or `{…, open: true}`: a player was opened; `age` is how many ms ago (guests: accepted and dropped) |
+| POST | `/api/seen` | owner | `{type, id, s, e, on, upto, age}`: mark an episode or movie watched or not; `upto` also marks earlier aired episodes |
 
 </details>
 
@@ -393,8 +397,10 @@ SPHERE_PG=off WESTVIEWER_DATA=./data python server.py --port 8871 --no-checks
 
 - There is no build step for the site: edit `web/index.html` and reload. Files are served with a strong ETag and
   re-read when they change on disk; the CSP hash follows automatically.
-- There is no automated test suite in this repo. A copy on a spare port with `SPHERE_PG=off`, an empty data folder and
-  `--no-checks` is the safe way to try changes.
+- Tests: `python -m unittest discover -s tests` (no network or database; with `SPHERE_TEST_DATABASE_URL` naming a
+  throwaway PostgreSQL also the two progress tables) and `node --test tests/page.test.mjs` (the page in a headless
+  browser at phone and TV size, with a fake player; needs Node 22 and Playwright's headless shell or `CHROME=<path>`).
+- A copy on a spare port with `SPHERE_PG=off`, an empty data folder and `--no-checks` is the safe way to try changes.
 - `sphere_auth.py`, `sphere_kit.py` and `web/tv.js` are generated from a shared upstream copy (see the header line in
   each). Don't edit them here.
 - If the whole process freezes for 10 seconds or more, every thread's stack is written to the log.
@@ -406,7 +412,7 @@ SPHERE_PG=off WESTVIEWER_DATA=./data python server.py --port 8871 --no-checks
 The [`Dockerfile`](Dockerfile) builds a small image from a digest-pinned `python:3.13-slim-trixie` base:
 
 - installs `requirements.txt` with `--require-hashes --only-binary=:all:` (wheels only),
-- copies only `server.py`, `sphere_auth.py`, `sphere_kit.py`, `sphere_pg.py`, `web/` and the built
+- copies only `server.py`, `sphere_auth.py`, `sphere_errors.py`, `sphere_kit.py`, `sphere_pg.py`, `watch_state.py`, `web/` and the built
   `firetv/WestTV.apk` (no local data),
 - sets `SPHERE_LOG_STDOUT=1`, `WESTVIEWER_BIND=0.0.0.0`, `WESTVIEWER_DATA=/data`,
 - runs as user `10001:10001` on port `8870`.
@@ -449,6 +455,7 @@ for the container deployment. Restart it through the task, not by killing the pr
 ```
 .
 ├── server.py          the whole server: routes, Cinemeta, TVmaze, sports, players, list and progress, access checks
+├── watch_state.py     the rules for places, watched marks and watching again (docs/progress.md)
 ├── sphere_pg.py       PostgreSQL key/JSON store with migrations, pooling, health and the JSON fallback
 ├── sphere_auth.py     verifier for the gateway's X-Sphere-Auth assertion (generated, do not edit)
 ├── sphere_kit.py      shared helpers: atomic JSON writes, /healthz body (generated, do not edit)
@@ -465,6 +472,8 @@ for the container deployment. Restart it through the task, not by killing the pr
 │   ├── build.sh                    build without Gradle
 │   ├── install.cmd                 install over ADB on a Fire TV
 │   └── WestTV.apk                  the built app, served at /tv.apk
+├── docs/progress.md   those rules in words
+├── tests/             tests; progress-vectors.json holds the rules as examples
 ├── scripts/
 │   └── install.ps1    Windows scheduled task (fallback copy)
 ├── requirements.txt   hash-pinned dependencies

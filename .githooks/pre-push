@@ -1,5 +1,6 @@
 #!/bin/sh
-# Pre-push check: every tracked Python file must byte-compile (this repo has no automated test suite).
+# Pre-push check: every tracked Python file must byte-compile, and the server tests must pass (a few seconds; the page
+# tests need a browser and are run by hand: node --test tests/page.test.mjs).
 # Enable once per clone: git config privacy-guard.localhooks .githooks   (or core.hooksPath without the guard)
 # Skip: SPHERE_CHECKS=off git push. Interpreter: $SPHERE_PYTHON, else Python 3.13 under $LOCALAPPDATA, else python3.
 if [ "${SPHERE_CHECKS:-on}" = "off" ]; then
@@ -25,6 +26,11 @@ fi
 echo "pre-push: byte-compiling the tracked .py files"
 git ls-files -z -- '*.py' | xargs -0 "$py" -m py_compile || {
   echo "pre-push: a Python file does not compile; push refused (SPHERE_CHECKS=off to skip)" >&2
+  exit 1
+}
+echo "pre-push: server tests"
+"$py" -m unittest discover -s tests >/dev/null 2>&1 || {
+  echo "pre-push: a test failed (run: python -m unittest discover -s tests); push refused" >&2
   exit 1
 }
 echo "pre-push: ok"

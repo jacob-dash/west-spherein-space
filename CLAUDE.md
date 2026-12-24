@@ -8,8 +8,11 @@ PostgreSQL. This repo is PUBLIC. Machine-specific facts (paths, secrets, tasks) 
 
 ## Checks
 
-- There is no automated test suite. The pre-push hook (`.githooks/pre-push`) byte-compiles every tracked `.py`
-  file with Python 3.13 (`$LOCALAPPDATA/Programs/Python/Python313/python.exe`; Python is not on PATH):
+- Server tests: `"$LOCALAPPDATA/Programs/Python/Python313/python.exe" -m unittest discover -s tests` (Python is not on
+  PATH). `SPHERE_TEST_DATABASE_URL=<throwaway db>` adds the test of the two progress tables, which it empties.
+- Page tests in a headless browser with a fake player (phone and TV): `node --test tests/page.test.mjs`. Run them after
+  any change to the player, the outbox or the title page.
+- The pre-push hook (`.githooks/pre-push`) byte-compiles every tracked `.py` file and runs the server tests:
   `sh .githooks/pre-push`. Enable once per clone: `git config privacy-guard.localhooks .githooks`.
   `SPHERE_CHECKS=off git push` skips it.
 - Trying a change: a copy on a spare port with no database, an empty data folder and no start-up checks:
@@ -42,6 +45,9 @@ PostgreSQL. This repo is PUBLIC. Machine-specific facts (paths, secrets, tasks) 
   `report-uri /csp-report`.
 - `/tv.apk` stays behind sign-in. No signing keys, keystores or passwords in the repo (history was rewritten once to
   remove one).
+- Progress: the rules are `docs/progress.md`, the examples `tests/progress-vectors.json` (shared with anime and manga),
+  the code `watch_state.py`. Change an example first. Write progress only through `WatchStore.change`: it also writes the
+  old table `progress`, which is the way back to the version before.
 - No second login: identity comes only from the gateway's v2 assertion (`expectHost` pinned).
 - No personal data, machine paths, secret file locations or tokens anywhere in the repo (a privacy guard checks every
   commit, and this repo is public).
