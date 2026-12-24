@@ -177,7 +177,9 @@ def adopt_old(doc, old, wrote=None):
     if unit is not None and moved and not ticked:
         apply(doc, {"do": "open", "unit": unit, "at": at - 1})
         if t:
+            again = doc["again"]
             apply(doc, {"do": "play", "unit": unit, "t": t, "d": d, "at": at})
+            doc["again"] = again and doc["again"]   # it had no rounds, and went on offering the next new one
         elif d:
             doc["pos"].setdefault(unit, {"t": 0, "d": d, "at": at})
     doc["at"] = max(doc["at"], at if old.get("at") else 0)

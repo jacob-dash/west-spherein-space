@@ -154,6 +154,12 @@ class Old(unittest.TestCase):
         self.assertEqual(outcome(ws.adopt_old(doc, old), self.UNITS),
                          {"watched": ["1:2", "1:5"], "place": {"1:3": 700}, "up": "1:3", "hidden": False})
 
+    def test_an_old_look_back_does_not_start_a_new_round(self):
+        """The old version kept offering the next new episode after one watched before was opened again."""
+        old = {"type": "series", "s": 1, "e": 2, "t": 180, "d": 2400, "at": 900,
+               "seen": {f"1:{n}": 100 * n for n in range(1, 5)}, "hidden": False}
+        self.assertEqual(outcome(ws.adopt_old(ws.blank(), old), self.UNITS)["up"], "1:5")
+
     def test_old_version_hid_it(self):
         doc, old = self.after()
         old["hidden"] = True

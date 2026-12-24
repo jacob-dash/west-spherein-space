@@ -138,5 +138,12 @@ class Routes(Case):
         self.assertEqual(self.place(), 3000)
 
 
+class SourceDown(Case):
+    def test_a_mark_without_the_episode_list_does_not_say_all_caught_up(self):
+        with mock.patch.object(server, "fetch_json", side_effect=server.Upstream("down")):
+            answer = server.set_seen("series", SHOW, 1, 1, True)
+        self.assertNotIn("up", answer)   # the page then works it out from the episodes it has
+
+
 if __name__ == "__main__":
     unittest.main()

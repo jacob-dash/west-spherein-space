@@ -43,6 +43,8 @@ class Catalogue:
         size = struct.unpack_from("<I", self.map, 4)[0]
         head = json.loads(self.map[8:8 + size])
         self.count, self.dims, self.about, at = head["count"], head["dims"], head["about"], head["at"]
+        if max(start + length for start, length in at.values()) > len(self.map):
+            raise ValueError(f"{path} is cut short")
         view = memoryview(self.map)
         part = lambda name, code: view[at[name][0]:at[name][0] + at[name][1]].cast(code)  # noqa: E731
         self.cards, self.card_at = part("cards", "B"), part("card_at", "I")
@@ -51,6 +53,11 @@ class Catalogue:
         self.known = part("known", "B")   # how well known, 0 to 200
         self.terms, self.term_at = part("terms", "I"), part("term_at", "I")
         self.post_rows, self.post_weights = part("post_rows", "H"), part("post_weights", "B")
+        want = {"card_at": self.count + 1, "ids": self.count, "id_rows": self.count, "vectors": self.count * self.dims,
+                "near": self.count * LIKE, "known": self.count, "term_at": len(self.terms) + 1,
+                "post_weights": len(self.post_rows)}
+        if wrong := [name for name, length in want.items() if len(getattr(self, name)) != length]:
+            raise ValueError(f"{path}: {', '.join(wrong)} of the wrong length")
 
     def card(self, row):
         mid, kind, name, year, genres = json.loads(bytes(self.cards[self.card_at[row]:self.card_at[row + 1]]))

@@ -432,6 +432,8 @@ function railHTML(id, title, inner, more) {
         + `<div class="rail">${inner}</div></section>`;
 }
 const skeletons = (n, cls) => Array.from({ length: n }, () => `<div class="skel ${cls}"></div>`).join("");
+// Goes with everything that comes from catalogue.bin.
+const CREDIT = `Found through <a href="https://www.tvmaze.com" target="_blank" rel="noreferrer">TVmaze</a> and <a href="https://en.wikipedia.org" target="_blank" rel="noreferrer">Wikipedia</a> (<a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a>)`;
 function fillRail(sec, html, emptyText) {
     if (!sec) return;
     if (!html) { if (emptyText) { $(".rail", sec).outerHTML = `<p class="note pad">${esc(emptyText)}</p>`; } else sec.remove(); return; }
@@ -676,7 +678,7 @@ async function searchView(tok, q) {
     if (tok !== navTok) return;
     if (!titled && !found.length) { s.innerHTML = `<p class="note pad">Nothing found for “${esc(q)}”.</p>`; return; }
     if (!found.length) return;
-    const story = block("By the story", found).replace(/<\/div>$/, "") + `<p class="note" style="margin-top:12px;font-size:12px">Found through <a href="https://www.tvmaze.com" target="_blank" rel="noreferrer">TVmaze</a> and <a href="https://en.wikipedia.org" target="_blank" rel="noreferrer">Wikipedia</a> (<a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a>)</p></div>`;
+    const story = block("By the story", found).replace(/<\/div>$/, "") + `<p class="note" style="margin-top:12px;font-size:12px">${CREDIT}</p></div>`;
     // A title that has the words typed is what was meant; otherwise a longer text is a description, and its results lead.
     const words = q.toLowerCase().split(/\s+/), named = [...r.movies, ...r.series].some((x) => words.every((w) => x.name.toLowerCase().includes(w)));
     if (!titled) s.innerHTML = story;
@@ -790,7 +792,9 @@ async function titleView(tok, type, id, q) {
     }
     restoreScroll();
     api(`/api/like?type=${type}&id=${id}`).then((r) => {
-        if (tok === navTok) fillRail($("#similar"), r.items.map((it) => cardHTML(it)).join(""));
+        if (tok !== navTok) return;
+        fillRail($("#similar"), r.items.map((it) => cardHTML(it)).join(""));
+        if (r.open) $("#similar")?.insertAdjacentHTML("beforeend", `<p class="note pad" style="font-size:12px">${CREDIT}</p>`);
     }).catch(() => fillRail($("#similar"), ""));
 }
 function trailer(yt) {
@@ -1195,7 +1199,7 @@ const nearEnd = (t, d) => d > 0 && t > 0 && (d - t <= 180 || t / d >= 0.9);
 function resumeGate(from) {
     let open = !(from > 0), first = null, last = null;
     return (t) => {
-        if (open) return true;
+        if (open || t === null) return open;
         if (first === null) first = last = t;
         open = t >= from - 60 || Math.abs(t - last) > 30 || t - first > 120;
         last = t;
@@ -1232,7 +1236,7 @@ function readEvent(data) {
     const t = Number(d.currentTime ?? d.timestamp ?? d.time), dur = Number(d.duration);
     const ev = String(d.event || d.type || "");
     if (!Number.isFinite(t) && ev !== "ended") return null;
-    return { t: Number.isFinite(t) ? t : 0, d: Number.isFinite(dur) ? dur : 0, ended: ev === "ended" || ev === "complete", ev };
+    return { t: Number.isFinite(t) ? t : null, d: Number.isFinite(dur) ? dur : 0, ended: ev === "ended" || ev === "complete", ev };
 }
 async function watchView(tok, type, id, s, e, q) {
     setTab("");
@@ -1307,7 +1311,7 @@ async function watchView(tok, type, id, s, e, q) {
         if (!iframe || ev.source !== iframe.contentWindow) return;
         const r = readEvent(ev.data);
         if (!r) return;
-        if (!st.gate(r.t)) return;
+        if (!st.gate(r.t)) return;   // an end without a time says nothing about where it is
         st.events = true;
         if (r.t) st.t = r.t;
         if (r.d) st.d = r.d;
