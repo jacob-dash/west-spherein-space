@@ -24,7 +24,10 @@ def sources(url, **kw):
 
 server.fetch_json = sources
 PLAYERS = [{"id": "fake", "name": "Fake", "needs": "imdb", "events": True, "movie": "https://player.test/movie/{imdb}?startAt={t}",
-            "tv": "https://player.test/tv/{imdb}/{s}/{e}?startAt={t}"}]
+            "tv": "https://player.test/tv/{imdb}/{s}/{e}?startAt={t}"},
+           {"id": "silent", "name": "Silent", "needs": "imdb", "movie": "https://player.test/silent/{imdb}", "tv": "https://player.test/silent/{imdb}/{s}/{e}"}]
+server.sports = lambda *_: [{"id": 7, "name": "A Game", "icon": "", "sport": "Sport", "league": "League", "live": True, "always": False, "starts": 1, "ends": 0,
+                             "score": None, "viewers": 1, "feeds": [{"name": "HD | One", "iframe": "https://player.test/live/one"}, {"name": "HD | Two", "iframe": "https://player.test/live/two"}]}]
 server.providers = lambda: [{**p, "health": None} for p in PLAYERS]
 
 

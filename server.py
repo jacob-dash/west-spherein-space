@@ -129,9 +129,10 @@ OPEN = {   # served without a session
     "/tv.js": (WEB / "tv.js", "text/javascript"),
     "/sphere-ui.css": (WEB / "sphere-ui.css", "text/css"),   # shared theme tokens (auth-spherein-space/clients)
     "/sphere-media.css": (WEB / "sphere-media.css", "text/css"),   # browse UI shared with anime, manga and west
+    "/party.js": (WEB / "party.js", "text/javascript"),   # the owner's side of a watch party (same file in anime, whose server holds it)
     "/tv.apk": (ROOT / "firetv" / "WestTV.apk", "application/vnd.android.package-archive"),   # the Fire TV app (no secrets in it)
 }
-REVALIDATE = {"/tv.js", "/sphere-ui.css", "/sphere-media.css"}   # change with the page: always asked again (ETag), never stale
+REVALIDATE = {"/tv.js", "/sphere-ui.css", "/sphere-media.css", "/party.js"}   # change with the page: always asked again (ETag), never stale
 HEADERS = {
     "X-Robots-Tag": "noindex, nofollow",
     "X-Content-Type-Options": "nosniff",
@@ -143,8 +144,12 @@ HEADERS = {
 # The app page: its inline script is allowed by hash (worked out from index.html as it is on disk).
 # Players and trailers are other sites in an iframe, hence frame-src https:.
 APP_CSP = ("default-src 'self'; script-src 'self' {hashes} 'report-sample'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; "
-           "connect-src 'self'; frame-src https:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; "
+           "connect-src 'self' {watch}; frame-src https:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; "
            "report-uri /csp-report")
+
+
+# Where a watch party lives (anime's server answers there): the page says what it plays. web/party.js works the address out itself.
+WATCH_PARTY = "https://" + os.environ.get("WESTVIEWER_WATCH_HOST", "watch.spherein.space")
 
 
 def log(*parts):
@@ -1367,7 +1372,7 @@ def app_csp(raw, etag):
     csp = _csp_memo.get(etag)
     if csp is None:
         texts = (s.replace(b"\r\n", b"\n").replace(b"\r", b"\n") for s in INLINE_SCRIPT.findall(raw))
-        csp = APP_CSP.format(hashes=" ".join(f"'sha256-{base64.b64encode(hashlib.sha256(s).digest()).decode()}'" for s in texts))
+        csp = APP_CSP.format(watch=WATCH_PARTY, hashes=" ".join(f"'sha256-{base64.b64encode(hashlib.sha256(s).digest()).decode()}'" for s in texts))
         _csp_memo.clear()   # one version of the page at a time
         _csp_memo[etag] = csp
     return csp

@@ -53,6 +53,9 @@ them in a signed header), so it has no sign-in of its own. It is the movie and T
 - **New on TV**: episodes of well-known shows that aired today and yesterday on US TV and streaming (TVmaze).
 - A **Live sports** row when something is on, then popular, new and top rated movies and series.
 
+**Watch party**
+- A button in the player makes a link; people who open it watch along without an account. See [Players](#players).
+
 **Finding titles**
 - **Browse**: movies or series; popular, top rated or new (by year); filtered by genre; endless scroll.
 - **Search**: movies and series by title, and below them the ones whose story fits what was typed ("a man lives the
@@ -179,6 +182,20 @@ let out on its own ("Let ... play without it", kept in that browser).
 > in the browser (uBlock Origin, or a DNS blocker) is the practical defence. The Fire TV app only ever shows this
 > site, the gateway's sign-in and GitHub.
 
+### Watch party
+
+`web/party.js` tells the watch host what this page plays; the party itself, its limits and the guests' page are in
+[AnimeViewer](https://github.com/jacob-dash/AnimeViewer#watch-party), whose server answers that host. Players are other sites in a frame and take
+no commands, so guests are kept in step by closing the player on pause and opening it again at the owner's place. That needs
+a player that reports its position (`"events": true`) and takes a start time (`{t}`):
+
+| Player | Guests |
+|---|---|
+| VidLink | in step to a few seconds (tested) |
+| VidFast, Videasy | made the same way, not tested: they did not answer when this was built |
+| the others | not in step: they say nothing about where they are |
+| live feeds | start, pause and change together; seconds apart |
+
 ## Live sports
 
 - Live games and 24/7 channels come from ppv.st's public list (`api.ppv.st/api/streams`, cached 60 seconds): what's
@@ -251,6 +268,7 @@ python server.py --import-legacy ./old-data
 | `WESTVIEWER_LOCAL_TOKEN_FILE` | `<data>/local-token.txt` | the token for `X-West-Token`. Made once (64 hex characters, readable only by the current account) when missing. If this variable names a file without a usable token, local changes are refused instead |
 | `SPHERE_AUTH_PUBLIC_KEY_FILE` | a per-user file in the Windows local app data folder | the gateway's Ed25519 public key. Without a key file nobody is signed in |
 | `SPHERE_AUTH_DIR` | a sibling `auth-spherein-space` folder | folder holding the gateway's `sphere.config.json`; only its `allowedGithubIds` list is read (re-read on change, no restart) |
+| `WESTVIEWER_WATCH_HOST` | `watch.spherein.space` | the host of watch parties, which the page may talk to |
 | `DATABASE_POOL_URL` | | PostgreSQL URL used for queries (a PgBouncer pooler in transaction mode works) |
 | `DATABASE_URL` | | direct PostgreSQL URL, used for migrations; either URL alone is enough |
 | `SPHERE_PG_ENV` | | an env file to read `DATABASE_POOL_URL` / `DATABASE_URL` from when they are not in the environment |
@@ -489,6 +507,7 @@ for the container deployment. Restart it through the task, not by killing the pr
 ├── sphere_kit.py      shared helpers: atomic JSON writes, /healthz body (generated, do not edit)
 ├── web/
 │   ├── index.html     the single-page app (HTML, CSS and script in one file)
+│   ├── party.js       the owner's side of a watch party (same file in anime)
 │   ├── tv.js          shared TV / remote-control support (generated, do not edit)
 │   ├── manifest.json  web app manifest
 │   └── icon.svg       site icon

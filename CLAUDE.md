@@ -38,6 +38,8 @@ PostgreSQL. This repo is PUBLIC. Machine-specific facts (paths, secrets, tasks) 
   two. Search by story uses only TVmaze, Wikipedia and Wikidata: TMDB's terms forbid derived data and machine learning,
   IMDb's any online film database. Keep the attribution line on the search page. After changing `discover.py`,
   `build_catalogue.py` or the word model, make `catalogue.bin` again and read the `--check` figures.
+- `web/party.js` (watch party) is the same file in anime: change one, copy it to the other, and run `tests/browser/party.py` there. The rest of
+  the party is in anime's repo.
 - `requirements.txt` is hash-pinned (the image installs with `--require-hashes`); take new hashes from PyPI (see
   its header) instead of loosening a pin.
 - Loopback POSTs need the `X-West-Token` local token; a browser tab on this PC can read but not change. Keep

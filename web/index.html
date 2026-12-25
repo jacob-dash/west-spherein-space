@@ -270,6 +270,7 @@ body.tvplay .toast { z-index: 30; bottom: 40px; }
 </header>
 <main id="view"></main>
 <script src="/tv.js"></script>
+<script src="/party.js"></script>
 <script>
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
@@ -961,6 +962,7 @@ async function sportsWatch(tok, id, q) {
         if (sandboxFor(feedSite())) f.setAttribute("sandbox", SANDBOX);
         f.src = e.feeds[feed].iframe;
         frame.append(f);
+        window.Party?.poke();
     };
     $(".pacts", root).innerHTML = `<button class="btn" id="srvBtn">${ICON.server}<span class="lbl">Feeds${e.feeds.length > 1 ? ` (${e.feeds.length})` : ""}</span></button>`;
     $("#srvBtn").onclick = () => {
@@ -1030,6 +1032,12 @@ async function sportsWatch(tok, id, q) {
         },
     };
     load();
+    window.Party?.attach({
+        slot: () => $(".pacts", root), tone: "btn", ready: ours,
+        media: () => ({ kind: "embed", url: e.feeds[feed].iframe, live: true, title: e.name, sub: e.league || e.sport || "", sandbox: $("iframe", frame)?.getAttribute("sandbox") || "", referrer: "no-referrer" }),
+        state: () => ({ t: null }),
+        note: () => "Live: guests can be some seconds apart from you.",
+    });
     if (TV_APP) tvc = tvControls(root, {
         live: true, menuName: "Feeds", onStatus: (st, cmd) => watch.status(st, cmd),
         title: () => e.name + (e.score && e.score.state !== "pre" ? `   ${e.score.away.abbr} ${e.score.away.score} – ${e.score.home.score} ${e.score.home.abbr}  ${e.score.detail || ""}` : ""),
@@ -1178,6 +1186,7 @@ function tvControls(root, o) {
 // ---------- player ----------
 let providersCache = null, player = null;
 function stopPlayer() {
+    window.Party?.detach();
     if (!player) return;
     player.flush();
     removeEventListener("message", player.onMsg);
@@ -1190,6 +1199,13 @@ function buildUrl(p, m, s, e, t) {
     return tpl.replace(/\{(\w+)\}/g, (_, k) => ({ imdb: m.id, tmdb: m.tmdb ?? "", s, e, t: Math.max(0, Math.floor(t || 0)), color: "d97757" })[k] ?? "")
         .replace(/([?&])(startAt|progress)=0(&|$)/, (all, a, _k, c) => c ? a : "");
 }
+// The same for the guests of a watch party (party.js): "{t}" stays where the start goes, for their page to fill in.
+// VidLink's usual player often ignores the start when it opens; its other one (player=jw) keeps to it.
+function partyUrl(p, m, s, e) {
+    const url = buildUrl(p, m, s, e, 987654321).replace("987654321", "{t}");
+    return url.startsWith("https://vidlink.pro/") ? url.replace("autoplay=true", "autoplay=1&player=jw") : url;
+}
+const ours = me.then((r) => !r.guest && !r.local, () => false);
 // A player's "ended" counts only near the end of what it is playing (within 3 minutes, or past 90%):
 // an ad, a trailer or a stream that broke off also says "ended", and that must not mark it watched or skip ahead.
 const nearEnd = (t, d) => d > 0 && t > 0 && (d - t <= 180 || t / d >= 0.9);
@@ -1286,6 +1302,12 @@ async function watchView(tok, type, id, s, e, q) {
                 (r) => { if (r.done && player === st) markSeenUI(true); });
         },
     };
+    // Where the picture is, for a watch party: its guests are told at once when it stops, goes on or jumps.
+    st.tick = (t, playing) => {
+        const was = st.clock, at = Date.now();
+        st.clock = { t, at, playing };
+        if (!was || was.playing !== playing || Math.abs(was.t + (was.playing ? (at - was.at) / 1000 : 0) - t) > 2) window.Party?.poke();
+    };
     player = st;
     const markSeenUI = (on) => { const b = $("#pSeen"); if (b) { b.classList.toggle("on", on); $(".lbl", b).textContent = on ? "Watched" : "Mark watched"; } seenNow[on ? "add" : "delete"](key); };
     // Opening a title puts it in history right away (the players that report nothing still leave a place to come back to).
@@ -1304,7 +1326,8 @@ async function watchView(tok, type, id, s, e, q) {
         if (prov.sandbox === true || (prov.sandbox !== false && sandboxFor(prov.id))) iframe.setAttribute("sandbox", SANDBOX + " allow-pointer-lock");
         iframe.src = buildUrl(prov, m, s, e, st.t > 30 ? st.t : 0);
         frame.append(iframe);
-        st.events = false;
+        st.events = false; st.clock = null; st.opened = Date.now();
+        window.Party?.poke();
         st.resumeAt = st.t > 30 ? st.t : 0;
         st.gate = resumeGate(st.resumeAt);
     };
@@ -1312,10 +1335,12 @@ async function watchView(tok, type, id, s, e, q) {
         if (!iframe || ev.source !== iframe.contentWindow) return;
         const r = readEvent(ev.data);
         if (!r) return;
+        const was = st.clock;
         if (!st.gate(r.t)) return;   // an end without a time says nothing about where it is
         st.events = true;
         if (r.t) st.t = r.t;
         if (r.d) st.d = r.d;
+        if (r.t !== null) st.tick(r.t, !r.ended && r.ev !== "pause" && (r.ev === "play" || r.t > (was?.t ?? r.t) || !!was?.playing));
         if ((r.ended && nearEnd(st.t, st.d)) || (st.d && st.t / st.d > 0.985)) { if (!st.ended) { st.ended = true; st.flush(); if (nextEp) upNext(); } return; }
         if (r.ev === "pause" || Date.now() - st.lastSent > 15000) st.flush();
     };
@@ -1380,9 +1405,25 @@ async function watchView(tok, type, id, s, e, q) {
             }
             if (!st.gate(v.t)) return;
             st.events = true; st.t = v.t; st.d = v.d;
+            st.tick(v.t, !v.paused && !v.waiting && !v.ended);
             if ((v.ended && nearEnd(v.t, v.d)) || v.t / v.d > 0.985) { if (!st.ended) { st.ended = true; st.flush(); if (nextEp) upNext(); } return; }
             if (Date.now() - st.lastSent > 15000) st.flush();
         },
+    });
+    // A server that never says where it is, or has said nothing after 25 s, cannot be followed.
+    const blind = () => !st.clock && !(prov.events && Date.now() - st.opened < 25000);
+    window.Party?.attach({
+        slot: () => acts, tone: "btn", ready: ours,
+        media: () => ({ kind: "embed", url: blind() ? buildUrl(prov, m, s, e, st.resumeAt) : partyUrl(prov, m, s, e), live: false, title: m.name,
+            sub: ep ? `${epCode(s, e)} · ${ep.name}` : "", sandbox: iframe.getAttribute("sandbox") || "", referrer: iframe.referrerPolicy }),
+        state() {
+            const c = st.clock;
+            if (!c) return { t: blind() ? null : st.t, playing: false };
+            const since = (Date.now() - c.at) / 1000;
+            return { t: c.t + (c.playing ? Math.min(since, 10) : 0), playing: c.playing && since < 10 };   // silent for longer: it hangs
+        },
+        note: () => blind() ? `${prov.name} does not say where you are, so guests start it themselves. ${list.find((p) => p.events)?.name || "Another server"} keeps them in step.`
+            : `Guests on ${prov.name} are in step to a few seconds.`,
     });
 }
 function leave() {
