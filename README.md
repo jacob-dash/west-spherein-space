@@ -185,7 +185,7 @@ let out on its own ("Let ... play without it", kept in that browser).
 ### Watch party
 
 `web/party.js` tells the watch host what this page plays; the party itself, its limits and the guests' page are in
-[AnimeViewer](https://github.com/jacob-dash/AnimeViewer#watch-party), whose server answers that host. Players are other sites in a frame and take
+[AnimeViewer](https://github.com/jacob-dash/anime-spherein-space#watch-party), whose server answers that host. Players are other sites in a frame and take
 no commands, so guests are kept in step by closing the player on pause and opening it again at the owner's place. That needs
 a player that reports its position (`"events": true`) and takes a start time (`{t}`):
 
