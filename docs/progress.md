@@ -10,7 +10,8 @@ one page.
 - per unit when it was last marked watched and when that was last taken off; the later of the two counts;
 - the unit opened or played last on any device;
 - when the title began to be watched again, if it is;
-- when it was taken off Continue watching.
+- when it was taken off Continue watching;
+- the server (player) picked for it. This is no progress: the newest pick wins, and it moves nothing.
 
 ## What a device sends
 Events, never "the state as I know it": a copy of the state from a phone that slept for a week would undo the week.
@@ -54,6 +55,14 @@ and the unsigned "this PC" page keep nothing.
 
 A player that resumes may first report from the start, or ignore the start time. Its reports count once playback is
 within a minute of the place, was moved by hand (a jump of over 30 seconds), or has gone on for 2 minutes.
+
+## The server of a title
+Picking a server in the player keeps it for that title, on every device. Other titles open on the usual one: this
+device's own ("Use ... for other titles"), else the first that answers. A kept server gives way to the usual one while
+the server check (every 3 hours) calls it down, unless the check already did when it was picked (some players answer
+the viewer but not the check) or finds no player well. It stays kept, and is used again once it answers. A page that
+hosts a watch party stays on the server it plays, whatever the check or another device says. Guests keep their picks
+in their own browser. A player that loads but shows an error cannot be noticed: pick another one.
 
 ## Not guaranteed
 - When a round of watching again began, and so what is up next within it, can depend on which report arrived first
