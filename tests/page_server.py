@@ -34,12 +34,13 @@ server.providers = lambda: [{**p, "health": {"ok": HEALTH[p["id"]]} if p["id"] i
 
 OLD = []
 GUEST = []
+LOCAL = []   # not empty: the visitor is "this PC", without a sign-in
 BEFORE = []   # not empty: /api/server is unknown, as in the version before
 
 
 class Handler(server.Handler):
     def who(self):
-        return {"id": "1", "login": "owner", "guest": bool(GUEST)}
+        return {"id": "1", "login": "owner", "guest": bool(GUEST), "local": bool(LOCAL)}
 
     def handle_route(self):
         if self.path == "/test/reset":
@@ -47,6 +48,7 @@ class Handler(server.Handler):
             OLD.clear()
             HEALTH.clear()
             GUEST.clear()
+            LOCAL.clear()
             BEFORE.clear()
             for kv in (server.progress, server.watch.files, server.my_list):
                 kv.data.clear()
@@ -60,6 +62,10 @@ class Handler(server.Handler):
         if self.path == "/api/server" and BEFORE:
             self.body()
             return self.json(404, {"error": "Not found"})
+        if self.path == "/test/local":
+            self.body()
+            LOCAL.append(1)
+            return self.json(200, {})
         if self.path == "/test/guest":   # from now on the visitor is a guest
             self.body()
             GUEST.append(1)

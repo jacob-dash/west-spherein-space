@@ -476,6 +476,14 @@ test("a watch party stays on its server for the next episode", async () => {
     await opened("tv");
 });
 
+test("\"this PC\" opens a title on its server", async () => {
+    tab = await device();
+    await fetch(base + "/api/server", { method: "POST", body: JSON.stringify({ type: "movie", id: "tt0000002", server: "silent", sid: "tv", n: 1 }) });
+    await fetch(base + "/test/local", { method: "POST", body: "{}" });
+    await tab.open(FILM);
+    await opened("silent");
+});
+
 test("a guest's pick stays in the guest's browser", async () => {
     tab = await device();
     await fetch(base + "/test/guest", { method: "POST", body: "{}" });

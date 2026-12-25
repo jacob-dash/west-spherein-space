@@ -1197,7 +1197,6 @@ let onAir = null;   // {id, server}: the title opened last in this page and what
 // Kept while the party asks what plays, every few seconds: once the page closes, party.js has already left the party.
 let rejoin = null;
 try { rejoin = JSON.parse(sessionStorage.getItem("west.party")); sessionStorage.removeItem("west.party"); } catch {}
-if (!(Date.now() - rejoin?.at < 900000)) rejoin = null;   // a party is over 15 minutes after its player closed
 const saidSilent = new Set();   // titles whose remembered server was already said to keep no place
 // The servers, asked for again after ten minutes: their health decides whether a title's own server is used.
 async function getProviders() {
@@ -1293,7 +1292,8 @@ async function watchView(tok, type, id, s, e, q) {
     const root = page("watching");
     root.innerHTML = `<div id="player"><div class="ptop"><button class="iconbtn" id="pBack" aria-label="Back">${ICON.back}</button><div class="ptitle"><b>Loading…</b><small>&nbsp;</small></div><div class="pacts"></div></div><div class="frame"><div class="msg">Loading…</div></div></div>`;
     $("#pBack").onclick = leave;
-    const had = window.Party?.on ? onAir : rejoin, party = had?.id === id ? had.server : "";   // a party goes on where its host has it
+    // A party is over 15 minutes after its player closed.
+    const had = window.Party?.on ? onAir : Date.now() - rejoin?.at < 900000 ? rejoin : null, party = had?.id === id ? had.server : "";   // a party goes on where its host has it
     rejoin = null;
     await outbox.settle();
     const asked = Date.now();
@@ -1483,6 +1483,7 @@ async function watchView(tok, type, id, s, e, q) {
                 sub: ep ? `${epCode(s, e)} · ${ep.name}` : "", sandbox: iframe.getAttribute("sandbox") || "", referrer: iframe.referrerPolicy };
         },
         state() {
+            if (!window.Party.on) try { sessionStorage.removeItem("west.party"); } catch {}   // ended, or moved to another tab
             const c = st.clock;
             if (!c) return { t: blind() ? null : st.t, playing: false };
             const since = (Date.now() - c.at) / 1000;
