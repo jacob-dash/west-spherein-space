@@ -1194,12 +1194,10 @@ function tvControls(root, o) {
 let providersCache = null, player = null;
 let onAir = null;   // {id, server}: the title opened last in this page and what plays it
 // The same from before a reload, when this page had a watch party (party.js takes it up again only after a player opened).
+// Kept while the party asks what plays, every few seconds: once the page closes, party.js has already left the party.
 let rejoin = null;
 try { rejoin = JSON.parse(sessionStorage.getItem("west.party")); sessionStorage.removeItem("west.party"); } catch {}
 if (!(Date.now() - rejoin?.at < 900000)) rejoin = null;   // a party is over 15 minutes after its player closed
-addEventListener("pagehide", () => {   // capturing: before party.js leaves the party
-    try { if (window.Party?.on && onAir) sessionStorage.setItem("west.party", JSON.stringify({ ...onAir, at: Date.now() })); } catch {}
-}, true);
 const saidSilent = new Set();   // titles whose remembered server was already said to keep no place
 // The servers, asked for again after ten minutes: their health decides whether a title's own server is used.
 async function getProviders() {
@@ -1357,6 +1355,7 @@ async function watchView(tok, type, id, s, e, q) {
     const load = () => {
         $("#srvName").textContent = prov.name;
         onAir = { id, server: prov.id };
+        try { sessionStorage.removeItem("west.party"); } catch {}
         frame.innerHTML = "";
         iframe = document.createElement("iframe");
         iframe.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture";
@@ -1478,8 +1477,11 @@ async function watchView(tok, type, id, s, e, q) {
     const blind = () => !st.clock && !(prov.events && Date.now() - st.opened < 25000);
     window.Party?.attach({
         slot: () => acts, tone: "btn", ready: ours,
-        media: () => ({ kind: "embed", url: blind() ? buildUrl(prov, m, s, e, st.resumeAt) : partyUrl(prov, m, s, e), live: false, title: m.name,
-            sub: ep ? `${epCode(s, e)} · ${ep.name}` : "", sandbox: iframe.getAttribute("sandbox") || "", referrer: iframe.referrerPolicy }),
+        media() {
+            try { if (window.Party.on) sessionStorage.setItem("west.party", JSON.stringify({ id, server: prov.id, at: Date.now() })); } catch {}
+            return { kind: "embed", url: blind() ? buildUrl(prov, m, s, e, st.resumeAt) : partyUrl(prov, m, s, e), live: false, title: m.name,
+                sub: ep ? `${epCode(s, e)} · ${ep.name}` : "", sandbox: iframe.getAttribute("sandbox") || "", referrer: iframe.referrerPolicy };
+        },
         state() {
             const c = st.clock;
             if (!c) return { t: blind() ? null : st.t, playing: false };
