@@ -460,7 +460,7 @@ test("a watch party stays on its server for the next episode", async () => {
     await tab.open(SHOW + "/1/1");
     await pick("silent");
     await keptServer("tt0000001", "silent");
-    await tab.run(`Object.defineProperty(Party, "on", { get: () => true }); providersCache = null`);
+    await tab.run(`Object.defineProperty(Party, "on", { get: () => true }); Party.attach = (src) => { window.src = src; }; providersCache = null`);
     // meanwhile another device picks another server, and the check calls this one down
     await fetch(base + "/api/server", { method: "POST", body: JSON.stringify({ type: "series", id: "tt0000001", server: "fake", sid: "tv", n: 1 }) });
     await keptServer("tt0000001", "fake");
@@ -468,6 +468,7 @@ test("a watch party stays on its server for the next episode", async () => {
     tab.players.length = 0;
     await tab.click("#pNext");
     await opened("silent");
+    await until("the party's question", () => tab.run(`!!window.src?.media()`));
     await tab.reload();                          // the party is taken up again only after the player has opened
     await opened("silent");
     await tab.run(`outbox.settle()`);
