@@ -54,6 +54,8 @@ PostgreSQL. This repo is PUBLIC. Machine-specific facts (paths, secrets, tasks) 
 - Progress: the rules are `docs/progress.md`, the examples `tests/progress-vectors.json` (shared with anime and manga),
   the code `watch_state.py`. Change an example first. Write progress only through `WatchStore.change`: it also writes the
   old table `progress`, which is the way back to the version before.
+- The server picked for a title is `server` in its `watch` document, written only by `set_server`; it is West's own, so it
+  stays out of `watch_state.py`. localStorage `provider` is the device's server for other titles, never set by a pick.
 - No second login: identity comes only from the gateway's v2 assertion (`expectHost` pinned).
 - No personal data, machine paths, secret file locations or tokens anywhere in the repo (a privacy guard checks every
   commit, and this repo is public).

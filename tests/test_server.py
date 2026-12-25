@@ -69,6 +69,54 @@ class Search(Case):
             self.assertEqual(len(server.search("film")["series"]), 1)
 
 
+class Server(Case):
+    """The player ("server") picked for a title."""
+    def pick(self, server_id, age=0, sid="phone", n=1, down=False):
+        return server.set_server("series", SHOW, server_id, down, age, sid, n)
+
+    def kept(self):
+        return server.state_of("series", SHOW)["server"]
+
+    def test_none_is_kept_until_one_is_picked(self):
+        self.assertIsNone(self.kept())
+        server.record("series", SHOW, 1, 1, 700, 2400)
+        self.assertIsNone(self.kept())
+
+    def test_the_latest_pick_counts_whatever_the_order_of_arrival(self):
+        self.pick("vidsrc", age=1000, sid="tv")
+        self.pick("vidfast", age=60_000)   # waited offline
+        self.assertEqual(self.kept(), {"id": "vidsrc", "down": False})
+        self.pick("2embed", n=2, down=True)
+        self.assertEqual(self.kept(), {"id": "2embed", "down": True})
+
+    def test_it_outlives_progress_and_moves_nothing(self):
+        server.record("series", SHOW, 1, 2, 700, 2400)
+        before = {k: v for k, v in server.watch.get(SHOW).items()}
+        self.pick("vidsrc")
+        after = server.watch.get(SHOW)
+        after.pop("server")
+        self.assertEqual(after, before)
+        server.record("series", SHOW, 1, 3, 100, 2400)
+        server.set_seen("series", SHOW, 1, 3, True)
+        self.assertEqual(self.kept()["id"], "vidsrc")
+
+    def test_an_unknown_server_is_refused(self):
+        for bad in ("nope", "", None, ["vidsrc"], {"a": 1}):
+            with self.assertRaises(server.Problem):
+                self.pick(bad)
+
+    def test_a_player_is_down_only_after_two_tries(self):
+        page = (200, b"x" * 1000)
+        with mock.patch.object(server, "providers", lambda: server.DEFAULT_PROVIDERS[:1]), mock.patch.object(server.time, "sleep"):
+            with mock.patch.object(server, "fetch", side_effect=[server.Upstream("blip"), page]):
+                server.check_providers_once()
+            self.assertTrue(server.provider_health["vidlink"]["ok"])
+            with mock.patch.object(server, "fetch", side_effect=server.Upstream("down")):
+                server.check_providers_once()
+            self.assertFalse(server.provider_health["vidlink"]["ok"])
+        server.provider_health.clear()
+
+
 class Cache(unittest.TestCase):
     def ask(self, cache, make, n=5):
         out = []

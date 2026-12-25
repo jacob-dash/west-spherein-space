@@ -321,6 +321,131 @@ test("an end without a time does not open the way for the start", async () => {
     assert.equal(place(await film(), "movie"), 1800);
 });
 
+const health = (h) => fetch(base + "/test/health", { method: "POST", body: JSON.stringify(h) });
+/** The last player opened is this one: "silent", or "movie" and "tv" of the other (one just left can still ask late). */
+const opened = (want) => until(`${want} opened`, () => tab.players.at(-1)?.split("/")[1] === want);
+const pick = async (id) => { tab.players.length = 0; await tab.click("#srvBtn"); await tab.click(`button.prov[data-id="${id}"]`); };
+const keptServer = (id, want) => until(`${want} kept`, async () => (await kept(id))?.server?.id === want);
+
+test("a picked server is kept for that title only, on every device and episode", async () => {
+    tab = await device();
+    await tab.open(SHOW + "/1/1");
+    await opened("tv");
+    await pick("silent");
+    await opened("silent");
+    await tab.shows("cannot keep your place");
+    await keptServer("tt0000001", "silent");
+    tab.players.length = 0;
+    await tab.click("#pNext");
+    await opened("silent");
+    await tab.open(FILM);
+    await opened("movie");
+    await tab.close();
+    tab = await device({ tv: true });
+    await tab.open(SHOW + "/2/1");
+    await opened("silent");
+    await tab.open(FILM);
+    await opened("movie");
+});
+
+test("TV app: a silent server is picked without the warning, for the app reports the place", async () => {
+    tab = await device({ tv: true });
+    await tab.open(FILM);
+    await pick("silent");
+    await opened("silent");
+    await keptServer("tt0000002", "silent");
+    assert.equal(await tab.run(`document.body.innerText.includes("cannot keep your place")`), false);
+    assert.equal(await tab.run(`!!document.querySelector(".toast")`), false);
+});
+
+test("a pick made offline counts at once, arrives later and costs no place", async () => {
+    tab = await device();
+    await tab.open(FILM);
+    await until("the opening", film);
+    tab.offline = true;
+    await tab.plays(700, 6000, "pause");
+    await pick("silent");
+    await tab.reload();
+    await opened("silent");
+    assert.equal((await film()).server, undefined);
+    tab.offline = false;
+    await tab.run(`dispatchEvent(new Event("online"))`);
+    await keptServer("tt0000002", "silent");
+    await until("the place", async () => place(await film(), "movie") === 700);
+});
+
+test("a kept server that is down gives way, and is back when it works again", async () => {
+    tab = await device();
+    await health({ fake: true, silent: true });
+    await tab.open(FILM);
+    await pick("silent");
+    await keptServer("tt0000002", "silent");
+    await health({ silent: false });
+    await tab.reload();
+    await opened("movie");
+    await tab.click("#srvBtn");
+    await tab.shows("Silent is remembered for this title, but looks down right now");
+    await health({ fake: false });   // everything looks down: then it is the check that fails
+    await tab.reload();
+    await opened("silent");
+    await health({ fake: true, silent: true });
+    await tab.reload();
+    await opened("silent");
+});
+
+test("a server picked while the check called it down is kept all the same", async () => {
+    tab = await device();
+    await health({ fake: true, silent: false });
+    await tab.open(FILM);
+    await pick("silent");
+    await keptServer("tt0000002", "silent");
+    await tab.reload();
+    await opened("silent");
+});
+
+test("the server for other titles has its own switch", async () => {
+    tab = await device();
+    await tab.open(FILM);
+    await pick("silent");
+    await tab.click("#srvBtn");
+    await tab.click("#usualChk");
+    await tab.open(SHOW + "/1/1");
+    await opened("silent");
+    await tab.click("#srvBtn");
+    await tab.click("#usualChk");
+    await tab.reload();
+    await opened("tv");
+});
+
+test("a watch party stays on its server for the next episode", async () => {
+    tab = await device();
+    await health({ fake: true, silent: true });
+    await tab.open(SHOW + "/1/1");
+    await pick("silent");
+    await keptServer("tt0000001", "silent");
+    await tab.run(`Object.defineProperty(Party, "on", { get: () => true }); providersCache = null`);
+    // meanwhile another device picks another server, and the check calls this one down
+    await fetch(base + "/api/server", { method: "POST", body: JSON.stringify({ type: "series", id: "tt0000001", server: "fake", sid: "tv", n: 1 }) });
+    await keptServer("tt0000001", "fake");
+    await health({ silent: false });
+    tab.players.length = 0;
+    await tab.click("#pNext");
+    await opened("silent");
+});
+
+test("a guest's pick stays in the guest's browser", async () => {
+    tab = await device();
+    await fetch(base + "/test/guest", { method: "POST", body: "{}" });
+    await tab.open(SHOW + "/1/1");
+    await pick("silent");
+    tab.players.length = 0;
+    await tab.click("#pNext");
+    await opened("silent");
+    await tab.open(FILM);
+    await opened("movie");
+    assert.equal(await kept("tt0000001"), undefined);
+});
+
 test("TV remote: resume from Continue, and the player is taken to the place", async () => {
     tab = await device({ tv: true });
     await tab.open(FILM);

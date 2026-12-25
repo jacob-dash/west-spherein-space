@@ -28,22 +28,33 @@ PLAYERS = [{"id": "fake", "name": "Fake", "needs": "imdb", "events": True, "movi
            {"id": "silent", "name": "Silent", "needs": "imdb", "movie": "https://player.test/silent/{imdb}", "tv": "https://player.test/silent/{imdb}/{s}/{e}"}]
 server.sports = lambda *_: [{"id": 7, "name": "A Game", "icon": "", "sport": "Sport", "league": "League", "live": True, "always": False, "starts": 1, "ends": 0,
                              "score": None, "viewers": 1, "feeds": [{"name": "HD | One", "iframe": "https://player.test/live/one"}, {"name": "HD | Two", "iframe": "https://player.test/live/two"}]}]
-server.providers = lambda: [{**p, "health": None} for p in PLAYERS]
+HEALTH = {}   # id -> True or False, set by POST /test/health
+server.providers = lambda: [{**p, "health": {"ok": HEALTH[p["id"]]} if p["id"] in HEALTH else None} for p in PLAYERS]
 
 
 OLD = []
+GUEST = []
 
 
 class Handler(server.Handler):
     def who(self):
-        return {"id": "1", "login": "owner", "guest": False}
+        return {"id": "1", "login": "owner", "guest": bool(GUEST)}
 
     def handle_route(self):
         if self.path == "/test/reset":
             self.body()
             OLD.clear()
+            HEALTH.clear()
+            GUEST.clear()
             for kv in (server.progress, server.watch.files, server.my_list):
                 kv.data.clear()
+            return self.json(200, {})
+        if self.path == "/test/health":
+            HEALTH.update(self.body())
+            return self.json(200, {})
+        if self.path == "/test/guest":   # from now on the visitor is a guest
+            self.body()
+            GUEST.append(1)
             return self.json(200, {})
         if self.path == "/test/watch":
             return self.json(200, server.watch.all())

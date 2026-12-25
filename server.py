@@ -1005,14 +1005,18 @@ def check_providers():
 def check_providers_once():
     for p in providers():
         url = fill_template(p["movie"], imdb="tt1375666", tmdb=27205, s=1, e=1, t=0, color="d97757")
-        started = time.monotonic()
-        try:
-            # Not followed, and only the start is read: a redirect counts as an answer (to wherever it points).
-            status, body = fetch(url, timeout=12, headers={"User-Agent": BROWSER_UA, "Accept": "text/html"},
-                                 limit=PROBE_MAX, follow=False, truncate=True)
-            ok = 300 <= status < 400 or (200 <= status < 300 and len(body) > 600 and b"Redirecting..." not in body[:2000])
-        except Upstream:
-            ok = False
+        for again in (True, False):   # down only after a second try: a title kept on this player then opens on another
+            started = time.monotonic()
+            try:
+                # Not followed, and only the start is read: a redirect counts as an answer (to wherever it points).
+                status, body = fetch(url, timeout=12, headers={"User-Agent": BROWSER_UA, "Accept": "text/html"},
+                                     limit=PROBE_MAX, follow=False, truncate=True)
+                ok = 300 <= status < 400 or (200 <= status < 300 and len(body) > 600 and b"Redirecting..." not in body[:2000])
+            except Upstream:
+                ok = False
+            if ok or not again:
+                break
+            time.sleep(5)
         provider_health[p["id"]] = {"ok": ok, "at": int(time.time()), "ms": int((time.monotonic() - started) * 1000)}
     log("[players] " + " ".join(f"{k}:{'ok' if v['ok'] else 'down'}" for k, v in provider_health.items()))
 
@@ -1028,7 +1032,7 @@ progress = sphere_pg.KV(DB, "progress", "progress.json")   # the document of bef
 
 
 class WatchStore:
-    """id -> {type, name, poster, bg, year, and the fields of watch_state.py}, in the table `watch`.
+    """id -> {type, name, poster, bg, year, server (see set_server), and the fields of watch_state.py}, in the table `watch`.
 
     The table `progress` of the version before gets the old fields in the same transaction, so that version can be
     put back at any time and goes on from there. Both rows then carry the same updated_at; when they differ, the old
@@ -1119,7 +1123,7 @@ ERRORS = Errors("west", _record_error if DB.pool else None, build=build_info(ROO
 # The fixed paths an error is recorded under; any other is "/other", so nothing a visitor typed is stored.
 ERROR_ROUTES = {f"/api/{name}" for name in (
     "about", "airing", "calendar", "catalog", "continue", "genres", "hide", "library", "like", "list", "me", "meta", "progress",
-    "providers", "search", "seen", "sports", "tvstat")} | {"/", "/login", "/healthz", "/livez", "/csp-report"}
+    "providers", "search", "seen", "server", "sports", "tvstat")} | {"/", "/login", "/healthz", "/livez", "/csp-report"}
 
 
 def summary_of(m):
@@ -1189,6 +1193,22 @@ def set_seen(kind, mid, s, e, on, upto=False, age=0):
         doc.update(summary)
         watch_state.apply(doc, {"do": "seen" if on else "unseen", "units": units, "at": when(age)})
         return {"ok": True, "seen": list(doc["seen"]), **places(kind, doc, m)}
+    return watch.change(mid, go)
+
+
+def set_server(kind, mid, server_id, down=False, age=0, sid="", n=0):
+    """Keep the player ("server") picked for this title. `down`: the check called it down when it was picked, so that
+    does not count against it later. The newest pick wins; it is no progress and moves nothing."""
+    if server_id not in [p["id"] for p in providers()]:
+        raise Problem(400, "Unknown server")
+    _, summary = title_info(kind, mid)
+
+    def go(doc):
+        doc.update(summary)
+        pick = {"id": server_id, "down": down, "at": when(age), "sid": sid, "n": n}
+        if watch_state._newer(doc.get("server"), pick):
+            doc["server"] = pick
+        return {"ok": True}
     return watch.change(mid, go)
 
 
@@ -1299,7 +1319,8 @@ def state_of(kind, mid, m=None):
     last = doc["last"]["unit"] if doc["last"] else None
     s, _, e = (last or "").partition(":")
     t, d = watch_state.place(doc, last) if last else (0, 0)
-    return {"listed": my_list.get(mid) is not None, "seen": list(doc["seen"]), **places(kind, doc, m),
+    pick = doc.get("server")
+    return {"server": pick and {"id": pick["id"], "down": pick["down"]}, "listed": my_list.get(mid) is not None, "seen": list(doc["seen"]), **places(kind, doc, m),
             "s": int(s) if e else (0 if last else None), "e": int(e) if e else (0 if last else None), "t": t, "d": d}
 
 
@@ -1749,11 +1770,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(200, hide(mid))
             s = int(num(data.get("s", 0), 0, 999)) if kind == "series" else 0
             e = int(num(data.get("e", 0), 0, 9999)) if kind == "series" else 0
-            if path == "/api/progress":
-                t, d = num(data.get("t", 0), 0, 86400), num(data.get("d", 0), 0, 86400)
+            if path in ("/api/progress", "/api/server"):
                 sid, n = data.get("sid", ""), int(num(data.get("n", 0), 0, 1e9))
                 if not isinstance(sid, str) or not re.fullmatch(r"[\w-]{0,40}", sid):
                     raise Problem(400, "Bad request")
+            if path == "/api/server":
+                return self.json(200, set_server(kind, mid, data.get("server"), data.get("down") is True,
+                                                 num(data.get("age", 0), -1e12, 1e12), sid, n))
+            if path == "/api/progress":
+                t, d = num(data.get("t", 0), 0, 86400), num(data.get("d", 0), 0, 86400)
                 # A page from before December 2026 (no sid) posts the address's start time, without a length, on opening.
                 opened = data.get("open") is True or (not sid and not d)
                 return self.json(200, record(kind, mid, s, e, t, d, bool(data.get("ended")), opened,

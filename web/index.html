@@ -330,7 +330,7 @@ const outbox = (() => {
     };
     const payload = (v) => JSON.stringify({ ...v.body, age: Date.now() - v.at });
     const isEnd = (b) => b.on || (b.d > 0 && b.t / b.d >= 0.9) || (b.ended && nearEnd(b.t, b.d));
-    const unit = (b) => `${b.id} ${b.s} ${b.e}`;
+    const unit = (b) => b.server ? `${b.id} server` : `${b.id} ${b.s} ${b.e}`;
     // "ok", "stop" (no connection: later), "leave" (not signed in as the owner: at the next visit) or "skip" (this one
     // failed, the others may not)
     async function post(k, v) {
@@ -387,6 +387,11 @@ const outbox = (() => {
         place(id, s, e, age = Infinity, asked = Date.now()) {
             const mine = list().filter(([, v]) => unit(v.body) === `${id} ${s} ${e}` && !v.body.open).pop()?.[1];
             return mine && asked - mine.at <= age ? (isEnd(mine.body) ? 0 : mine.body.t) : null;
+        },
+        /** The server picked for a title in a report still waiting here ({id, down}), or null. */
+        server(id) {
+            const b = list().filter(([, v]) => v.body.server && v.body.id === id).pop()?.[1].body;
+            return b ? { id: b.server, down: b.down } : null;
         },
     };
 })();
@@ -1185,6 +1190,27 @@ function tvControls(root, o) {
 
 // ---------- player ----------
 let providersCache = null, player = null;
+let onAir = null;   // {id, server}: the title opened last in this page and what plays it
+// The servers, asked for again after ten minutes: their health decides whether a title's own server is used.
+async function getProviders() {
+    if (providersCache && Date.now() - providersCache.at < 600000) return providersCache.list;
+    try {
+        const { providers } = await api("/api/providers");
+        providersCache = { list: providers, at: Date.now() };
+    } catch (err) { if (!providersCache) throw err; }
+    return providersCache.list;
+}
+// The server for a title: the one picked for it (`want`: {id, down}), as long as that works, else the usual one: this
+// device's own ("Use for other titles"), else the first that answers. The check runs on the server's side and calls some
+// players down that work here, so it counts only against one that it found well when it was picked, and only while it
+// finds another one well.
+function pickServer(list, want) {
+    const kept = list.find((p) => p.id === want?.id);
+    const failing = !!kept && kept.health?.ok === false && !want.down && list.some((p) => p.health?.ok);
+    if (kept && !failing) return { prov: kept, failing: null };
+    const rest = list.filter((p) => p !== kept), usual = store.get("provider", "");
+    return { prov: rest.find((p) => p.id === usual) || rest.find((p) => p.health?.ok) || rest[0], failing: kept || null };
+}
 function stopPlayer() {
     window.Party?.detach();
     if (!player) return;
@@ -1259,10 +1285,10 @@ async function watchView(tok, type, id, s, e, q) {
     const root = page("watching");
     root.innerHTML = `<div id="player"><div class="ptop"><button class="iconbtn" id="pBack" aria-label="Back">${ICON.back}</button><div class="ptitle"><b>Loading…</b><small>&nbsp;</small></div><div class="pacts"></div></div><div class="frame"><div class="msg">Loading…</div></div></div>`;
     $("#pBack").onclick = leave;
+    const party = window.Party?.on && onAir?.id === id ? onAir.server : "";   // a party goes on where its host has it
     await outbox.settle();
     const asked = Date.now();
-    const [m, pr] = await Promise.all([api(`/api/meta?type=${type}&id=${id}`), providersCache ? Promise.resolve(providersCache) : api("/api/providers")]);
-    providersCache = pr;
+    const [m, pr] = await Promise.all([api(`/api/meta?type=${type}&id=${id}`), getProviders()]);
     const mine = await me.then((r) => !r.guest && !r.local, () => true);   // else the server keeps nothing of ours
     if (tok !== navTok) return;
     const eps = (m.episodes || []).filter((x) => x.s > 0);
@@ -1272,10 +1298,12 @@ async function watchView(tok, type, id, s, e, q) {
     const nextEp = idx >= 0 ? eps.slice(idx + 1).find((x) => x.at && x.at <= now) : null;
     document.title = `${m.name}${ep ? ` ${epCode(s, e)}` : ""} · West`;
     $(".ptitle", root).innerHTML = `<b>${esc(m.name)}</b><small>${ep ? `${epCode(s, e)} · ${esc(ep.name)}` : esc([m.year, m.runtime].filter(Boolean).join(" · "))}</small>`;
-    const list = pr.providers.filter((p) => p.needs !== "tmdb" || m.tmdb);
+    const list = pr.filter((p) => p.needs !== "tmdb" || m.tmdb);
     if (!list.length) { $(".frame", root).innerHTML = `<div class="msg">No player can open this title.</div>`; return; }
-    const saved = q.get("p") || store.get("provider", "");
-    let prov = list.find((p) => p.id === saved) || list.find((p) => p.health?.ok) || list[0];
+    // Kept per title, on all devices; a guest's in the guest's own browser.
+    let want = mine ? outbox.server(id) || m.state?.server : store.get("servers", {})[id];
+    let { prov, failing } = pickServer(list, want);
+    prov = list.find((p) => p.id === (q.get("p") || party)) || prov;
     const seenNow = new Set(m.state?.seen || []);
     const key = type === "movie" ? "movie" : `${s}:${e}`;
     // The saved place, unless the address asks for a time (0: from the start). That counts once: it is taken out of the
@@ -1317,6 +1345,7 @@ async function watchView(tok, type, id, s, e, q) {
     let iframe;
     const load = () => {
         $("#srvName").textContent = prov.name;
+        onAir = { id, server: prov.id };
         frame.innerHTML = "";
         iframe = document.createElement("iframe");
         iframe.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture";
@@ -1348,19 +1377,38 @@ async function watchView(tok, type, id, s, e, q) {
     st.timer = setInterval(() => st.flush(), 30000);
     st.onKey = (ev) => { if (ev.key === "Escape" && !$(".sheet", root)) leave(); };
     addEventListener("keydown", st.onKey);
+    // In the TV app the frame script tells the place of every player.
+    const tells = (p) => p.events || TV_APP;
+    const silent = () => want?.id === prov.id && !tells(prov) ? `${prov.name} is remembered for this title, but does not say where you are, so West cannot keep your place.` : "";
+    const keep = () => {
+        want = { id: prov.id, down: prov.health?.ok === false };
+        failing = null;
+        if (mine) return outbox.add("/api/server", { type, id, server: want.id, down: want.down, sid, n: ++n });
+        const { [id]: _, ...rest } = store.get("servers", {});
+        store.set("servers", Object.fromEntries([...Object.entries(rest).slice(-99), [id, want]]));
+    };
     $("#srvBtn").onclick = () => {
         const open = $(".sheet", root);
         if (open) return open.remove();
         const sheet = document.createElement("div");
         sheet.className = "sheet";
-        sheet.innerHTML = `<h4>Servers</h4>` + list.map((p) => `<button class="prov" data-id="${esc(p.id)}" aria-pressed="${p.id === prov.id}"><span class="dot ${p.health ? (p.health.ok ? "ok" : "down") : ""}"></span>${esc(p.name)}<small>${p.events ? "keeps your place" : ""}</small></button>`).join("")
+        sheet.innerHTML = `<h4>Servers</h4>` + list.map((p) => `<button class="prov" data-id="${esc(p.id)}" aria-pressed="${p.id === prov.id}"><span class="dot ${p.health ? (p.health.ok ? "ok" : "down") : ""}"></span>${esc(p.name)}<small>${tells(p) ? "keeps your place" : ""}</small></button>`).join("")
+            + (failing ? `<p>${esc(failing.name)} is remembered for this title, but looks down right now.</p>` : silent() ? `<p>${esc(silent())}</p>` : "")
+            + `<label><input type="checkbox" id="usualChk" ${store.get("provider", "") === prov.id ? "checked" : ""}> Use ${esc(prov.name)} for other titles on this device</label>`
             + (typeof prov.sandbox === "boolean" ? "" : sandboxChecks(prov.id, esc(prov.name)))
-            + `<p>If a server shows an error or a black screen, try the next one. Most servers refuse to play with pop-up blocking on.</p>`;
+            + `<p>If a server shows an error or a black screen, try the next one: it is remembered for this title. Most servers refuse to play with pop-up blocking on.</p>`;
         $(".ptop", root).after(sheet);
         sheet.addEventListener("click", (ev) => {
             const b = ev.target.closest("button.prov"); if (!b) return;
-            prov = list.find((p) => p.id === b.dataset.id); store.set("provider", prov.id); sheet.remove(); load();
+            prov = list.find((p) => p.id === b.dataset.id); keep(); sheet.remove(); load();
+            if (!silent()) return;
+            const t = document.createElement("div");
+            t.className = "toast said"; t.setAttribute("role", "status");
+            t.innerHTML = `<span>${esc(silent())}</span>`;
+            frame.append(t);
+            setTimeout(() => t.remove(), 8000);
         });
+        $("#usualChk", sheet).onchange = (ev) => store.set("provider", ev.target.checked ? prov.id : "");
         wireSandboxChecks(sheet, prov.id, load);
         $("button.prov[aria-pressed=true]", sheet)?.focus();
     };
@@ -1376,6 +1424,7 @@ async function watchView(tok, type, id, s, e, q) {
     };
     $("#pNext")?.addEventListener("click", goNext);
     function upNext() {
+        $(".toast.said", root)?.remove();
         if ($(".toast", root)) return;
         let n = 10;
         const t = document.createElement("div");

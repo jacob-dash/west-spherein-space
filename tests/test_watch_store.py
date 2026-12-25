@@ -79,6 +79,13 @@ elif URL:
             state = server.state_of("series", SHOW)
             self.assertEqual((sorted(state["seen"]), self.places()), (["1:1", "1:2"], {"1:3": [600, 2400]}))
 
+        def test_a_picked_server_survives_the_old_version(self):
+            server.record("series", SHOW, 1, 1, 500, 2400)
+            server.set_server("series", SHOW, "vidsrc", False)
+            old_record("series", SHOW, 1, 2, 300, 2400)
+            server.record("series", SHOW, 1, 2, 400, 2400)
+            self.assertEqual(server.state_of("series", SHOW)["server"], {"id": "vidsrc", "down": False})
+
         def test_first_saves_at_the_same_moment_all_count(self):
             jobs = [threading.Thread(target=server.set_seen, args=("series", SHOW, 1, e, True)) for e in range(1, 9)]
             for j in jobs:
