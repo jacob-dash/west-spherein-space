@@ -59,9 +59,9 @@ within a minute of the place, was moved by hand (a jump of over 30 seconds), or 
 ## The server of a title
 Picking a server in the player keeps it for that title, on every device. Other titles open on the usual one: this
 device's own ("Use ... for other titles"), else the first that answers. A kept server gives way to the usual one while
-the server check (every 3 hours) calls it down, unless the check already did when it was picked (some players answer
-the viewer but not the check) or finds no player well. It stays kept, and is used again once it answers. A page that
-hosts a watch party stays on the server it plays, whatever the check or another device says. Guests keep their picks
+the server check (every 3 hours) calls it down, but only if the check found it well when it was picked (some players
+answer the viewer but not the check) and finds another one well. It stays kept, and is used again once it answers. A page that
+hosts a watch party stays on the server it plays, also after a reload, whatever the check or another device says. Guests keep their picks
 in their own browser. A player that loads but shows an error cannot be noticed: pick another one.
 
 ## Not guaranteed

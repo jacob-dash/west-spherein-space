@@ -84,7 +84,7 @@ elif URL:
             server.set_server("series", SHOW, "vidsrc", False)
             old_record("series", SHOW, 1, 2, 300, 2400)
             server.record("series", SHOW, 1, 2, 400, 2400)
-            self.assertEqual(server.state_of("series", SHOW)["server"], {"id": "vidsrc", "down": False})
+            self.assertEqual(server.state_of("series", SHOW)["server"], {"id": "vidsrc", "well": False})
 
         def test_first_saves_at_the_same_moment_all_count(self):
             jobs = [threading.Thread(target=server.set_seen, args=("series", SHOW, 1, e, True)) for e in range(1, 9)]

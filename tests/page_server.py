@@ -34,6 +34,7 @@ server.providers = lambda: [{**p, "health": {"ok": HEALTH[p["id"]]} if p["id"] i
 
 OLD = []
 GUEST = []
+BEFORE = []   # not empty: /api/server is unknown, as in the version before
 
 
 class Handler(server.Handler):
@@ -46,12 +47,19 @@ class Handler(server.Handler):
             OLD.clear()
             HEALTH.clear()
             GUEST.clear()
+            BEFORE.clear()
             for kv in (server.progress, server.watch.files, server.my_list):
                 kv.data.clear()
             return self.json(200, {})
         if self.path == "/test/health":
             HEALTH.update(self.body())
             return self.json(200, {})
+        if self.path == "/test/before":
+            BEFORE[:] = [1] if self.body().get("on") else []
+            return self.json(200, {})
+        if self.path == "/api/server" and BEFORE:
+            self.body()
+            return self.json(404, {"error": "Not found"})
         if self.path == "/test/guest":   # from now on the visitor is a guest
             self.body()
             GUEST.append(1)

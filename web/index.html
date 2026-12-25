@@ -172,6 +172,7 @@ body.watching main { padding: 0; }
 .sheet label input { width: 18px; height: 18px; accent-color: var(--accent); }
 .sheet p { margin: 0 10px 8px; color: var(--muted); font-size: 12.5px; }
 .toast { position: absolute; z-index: 6; right: var(--gr); bottom: calc(18px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 16px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 20px 50px rgba(0,0,0,.6); max-width: calc(100vw - 32px); }
+.toast.said { padding: 10px 16px; pointer-events: none; }
 .toast span { font-size: 14px; color: var(--text-2); }
 .toast b { color: var(--text); }
 
@@ -338,7 +339,8 @@ const outbox = (() => {
         try {
             const r = await fetch(v.path, { method: "POST", headers: { "Content-Type": "application/json" }, body: payload(v), signal: cut.signal });
             if (r.status === 401 || r.status === 403 || r.redirected) return "leave";
-            const refused = [400, 404, 413].includes(r.status);   // it will never be taken
+            // It will never be taken; but a picked server is only unknown to the version before (a rollout, a rollback).
+            const refused = [400, 404, 413].includes(r.status) && !(r.status === 404 && v.body.server);
             if (!r.ok && !refused) return "skip";
             const j = refused ? {} : await r.json();
             if (j.guest) return "leave";   // the owner's reports wait for the owner
@@ -388,10 +390,10 @@ const outbox = (() => {
             const mine = list().filter(([, v]) => unit(v.body) === `${id} ${s} ${e}` && !v.body.open).pop()?.[1];
             return mine && asked - mine.at <= age ? (isEnd(mine.body) ? 0 : mine.body.t) : null;
         },
-        /** The server picked for a title in a report still waiting here ({id, down}), or null. */
+        /** The server picked for a title in a report still waiting here ({id, well}), or null. */
         server(id) {
             const b = list().filter(([, v]) => v.body.server && v.body.id === id).pop()?.[1].body;
-            return b ? { id: b.server, down: b.down } : null;
+            return b ? { id: b.server, well: b.well } : null;
         },
     };
 })();
@@ -1191,6 +1193,14 @@ function tvControls(root, o) {
 // ---------- player ----------
 let providersCache = null, player = null;
 let onAir = null;   // {id, server}: the title opened last in this page and what plays it
+// The same from before a reload, when this page had a watch party (party.js takes it up again only after a player opened).
+let rejoin = null;
+try { rejoin = JSON.parse(sessionStorage.getItem("west.party")); sessionStorage.removeItem("west.party"); } catch {}
+if (!(Date.now() - rejoin?.at < 900000)) rejoin = null;   // a party is over 15 minutes after its player closed
+addEventListener("pagehide", () => {   // capturing: before party.js leaves the party
+    try { if (window.Party?.on && onAir) sessionStorage.setItem("west.party", JSON.stringify({ ...onAir, at: Date.now() })); } catch {}
+}, true);
+const saidSilent = new Set();   // titles whose remembered server was already said to keep no place
 // The servers, asked for again after ten minutes: their health decides whether a title's own server is used.
 async function getProviders() {
     if (providersCache && Date.now() - providersCache.at < 600000) return providersCache.list;
@@ -1200,13 +1210,13 @@ async function getProviders() {
     } catch (err) { if (!providersCache) throw err; }
     return providersCache.list;
 }
-// The server for a title: the one picked for it (`want`: {id, down}), as long as that works, else the usual one: this
+// The server for a title: the one picked for it (`want`: {id, well}), as long as that works, else the usual one: this
 // device's own ("Use for other titles"), else the first that answers. The check runs on the server's side and calls some
 // players down that work here, so it counts only against one that it found well when it was picked, and only while it
 // finds another one well.
 function pickServer(list, want) {
     const kept = list.find((p) => p.id === want?.id);
-    const failing = !!kept && kept.health?.ok === false && !want.down && list.some((p) => p.health?.ok);
+    const failing = !!kept && kept.health?.ok === false && want.well && list.some((p) => p.health?.ok);
     if (kept && !failing) return { prov: kept, failing: null };
     const rest = list.filter((p) => p !== kept), usual = store.get("provider", "");
     return { prov: rest.find((p) => p.id === usual) || rest.find((p) => p.health?.ok) || rest[0], failing: kept || null };
@@ -1285,7 +1295,8 @@ async function watchView(tok, type, id, s, e, q) {
     const root = page("watching");
     root.innerHTML = `<div id="player"><div class="ptop"><button class="iconbtn" id="pBack" aria-label="Back">${ICON.back}</button><div class="ptitle"><b>Loading…</b><small>&nbsp;</small></div><div class="pacts"></div></div><div class="frame"><div class="msg">Loading…</div></div></div>`;
     $("#pBack").onclick = leave;
-    const party = window.Party?.on && onAir?.id === id ? onAir.server : "";   // a party goes on where its host has it
+    const had = window.Party?.on ? onAir : rejoin, party = had?.id === id ? had.server : "";   // a party goes on where its host has it
+    rejoin = null;
     await outbox.settle();
     const asked = Date.now();
     const [m, pr] = await Promise.all([api(`/api/meta?type=${type}&id=${id}`), getProviders()]);
@@ -1300,8 +1311,8 @@ async function watchView(tok, type, id, s, e, q) {
     $(".ptitle", root).innerHTML = `<b>${esc(m.name)}</b><small>${ep ? `${epCode(s, e)} · ${esc(ep.name)}` : esc([m.year, m.runtime].filter(Boolean).join(" · "))}</small>`;
     const list = pr.filter((p) => p.needs !== "tmdb" || m.tmdb);
     if (!list.length) { $(".frame", root).innerHTML = `<div class="msg">No player can open this title.</div>`; return; }
-    // Kept per title, on all devices; a guest's in the guest's own browser.
-    let want = mine ? outbox.server(id) || m.state?.server : store.get("servers", {})[id];
+    // Kept per title, on all devices; a guest's (and one picked on "this PC") in that browser.
+    let want = mine ? outbox.server(id) || m.state?.server : store.get("servers", {})[id] || m.state?.server;
     let { prov, failing } = pickServer(list, want);
     prov = list.find((p) => p.id === (q.get("p") || party)) || prov;
     const seenNow = new Set(m.state?.seen || []);
@@ -1381,11 +1392,20 @@ async function watchView(tok, type, id, s, e, q) {
     const tells = (p) => p.events || TV_APP;
     const silent = () => want?.id === prov.id && !tells(prov) ? `${prov.name} is remembered for this title, but does not say where you are, so West cannot keep your place.` : "";
     const keep = () => {
-        want = { id: prov.id, down: prov.health?.ok === false };
+        want = { id: prov.id, well: prov.health?.ok === true };
         failing = null;
-        if (mine) return outbox.add("/api/server", { type, id, server: want.id, down: want.down, sid, n: ++n });
+        if (mine) return outbox.add("/api/server", { type, id, server: want.id, well: want.well, sid, n: ++n });
         const { [id]: _, ...rest } = store.get("servers", {});
         store.set("servers", Object.fromEntries([...Object.entries(rest).slice(-99), [id, want]]));
+    };
+    const saySilent = () => {
+        if (!silent()) return;
+        saidSilent.add(id);
+        const t = document.createElement("div");
+        t.className = "toast said"; t.setAttribute("role", "status");
+        t.innerHTML = `<span>${esc(silent())}</span>`;
+        frame.append(t);
+        setTimeout(() => t.remove(), 8000);
     };
     $("#srvBtn").onclick = () => {
         const open = $(".sheet", root);
@@ -1400,13 +1420,7 @@ async function watchView(tok, type, id, s, e, q) {
         $(".ptop", root).after(sheet);
         sheet.addEventListener("click", (ev) => {
             const b = ev.target.closest("button.prov"); if (!b) return;
-            prov = list.find((p) => p.id === b.dataset.id); keep(); sheet.remove(); load();
-            if (!silent()) return;
-            const t = document.createElement("div");
-            t.className = "toast said"; t.setAttribute("role", "status");
-            t.innerHTML = `<span>${esc(silent())}</span>`;
-            frame.append(t);
-            setTimeout(() => t.remove(), 8000);
+            prov = list.find((p) => p.id === b.dataset.id); keep(); sheet.remove(); load(); saySilent();
         });
         $("#usualChk", sheet).onchange = (ev) => store.set("provider", ev.target.checked ? prov.id : "");
         wireSandboxChecks(sheet, prov.id, load);
@@ -1437,6 +1451,7 @@ async function watchView(tok, type, id, s, e, q) {
         $("#nowBtn", t).focus();
     }
     load();
+    if (!saidSilent.has(id)) saySilent();   // perhaps picked on another device
     if (TV_APP) tvc = tvControls(root, {
         live: false,
         title: () => m.name,
