@@ -71,8 +71,8 @@ class Search(Case):
 
 class Server(Case):
     """The player ("server") picked for a title."""
-    def pick(self, server_id, age=0, sid="phone", n=1, down=False):
-        return server.set_server("series", SHOW, server_id, down, age, sid, n)
+    def pick(self, server_id, age=0, sid="phone", n=1, well=False):
+        return server.set_server("series", SHOW, server_id, well, age, sid, n)
 
     def kept(self):
         return server.state_of("series", SHOW)["server"]
@@ -85,9 +85,9 @@ class Server(Case):
     def test_the_latest_pick_counts_whatever_the_order_of_arrival(self):
         self.pick("vidsrc", age=1000, sid="tv")
         self.pick("vidfast", age=60_000)   # waited offline
-        self.assertEqual(self.kept(), {"id": "vidsrc", "down": False})
-        self.pick("2embed", n=2, down=True)
-        self.assertEqual(self.kept(), {"id": "2embed", "down": True})
+        self.assertEqual(self.kept(), {"id": "vidsrc", "well": False})
+        self.pick("2embed", n=2, well=True)
+        self.assertEqual(self.kept(), {"id": "2embed", "well": True})
 
     def test_it_outlives_progress_and_moves_nothing(self):
         server.record("series", SHOW, 1, 2, 700, 2400)
@@ -119,9 +119,10 @@ class Server(Case):
 
 class Cache(unittest.TestCase):
     def ask(self, cache, make, n=5):
-        out = []
+        out, together = [], threading.Barrier(n)   # all there before the first one's answer, however busy the PC
 
         def one():
+            together.wait(20)
             try:
                 out.append(cache.get("k", 60, make))
             except server.Upstream as e:

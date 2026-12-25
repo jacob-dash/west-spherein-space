@@ -358,6 +358,43 @@ test("TV app: a silent server is picked without the warning, for the app reports
     assert.equal(await tab.run(`!!document.querySelector(".toast")`), false);
 });
 
+test("opening a title on a silent server picked elsewhere says so, once", async () => {
+    const post = { method: "POST", body: JSON.stringify({ type: "series", id: "tt0000001", server: "silent", sid: "tv", n: 1 }) };
+    await fetch(base + "/api/server", post);
+    tab = await device();
+    await tab.open(SHOW + "/1/1");
+    await opened("silent");
+    await tab.shows("cannot keep your place");
+    tab.players.length = 0;
+    await tab.click("#pNext");
+    await opened("silent");
+    await sleep(200);
+    assert.equal(await tab.run(`!!document.querySelector(".toast")`), false);
+});
+
+test("a pick the version before does not know waits for the next one", async () => {
+    const before = (on) => fetch(base + "/test/before", { method: "POST", body: JSON.stringify({ on }) });
+    tab = await device();
+    await before(true);
+    await tab.open(FILM);
+    await pick("silent");
+    await until("the refusal", () => tab.posts.includes("/api/server"));
+    await sleep(300);
+    await before(false);
+    await tab.run(`dispatchEvent(new Event("online"))`);
+    await keptServer("tt0000002", "silent");
+});
+
+test("a server picked before the check knew it is kept", async () => {
+    tab = await device();
+    await tab.open(FILM);
+    await pick("silent");
+    await keptServer("tt0000002", "silent");
+    await health({ fake: true, silent: false });
+    await tab.reload();
+    await opened("silent");
+});
+
 test("a pick made offline counts at once, arrives later and costs no place", async () => {
     tab = await device();
     await tab.open(FILM);
@@ -431,6 +468,11 @@ test("a watch party stays on its server for the next episode", async () => {
     tab.players.length = 0;
     await tab.click("#pNext");
     await opened("silent");
+    await tab.reload();                          // the party is taken up again only after the player has opened
+    await opened("silent");
+    await tab.run(`outbox.settle()`);
+    await tab.open(SHOW + "/1/2");               // no party any more (this page has the real Party)
+    await opened("tv");
 });
 
 test("a guest's pick stays in the guest's browser", async () => {

@@ -1196,16 +1196,16 @@ def set_seen(kind, mid, s, e, on, upto=False, age=0):
     return watch.change(mid, go)
 
 
-def set_server(kind, mid, server_id, down=False, age=0, sid="", n=0):
-    """Keep the player ("server") picked for this title. `down`: the check called it down when it was picked, so that
-    does not count against it later. The newest pick wins; it is no progress and moves nothing."""
+def set_server(kind, mid, server_id, well=False, age=0, sid="", n=0):
+    """Keep the player ("server") picked for this title. `well`: the check found it well when it was picked; only
+    then does it count when the check calls it down later. The newest pick wins; it is no progress and moves nothing."""
     if server_id not in [p["id"] for p in providers()]:
         raise Problem(400, "Unknown server")
     _, summary = title_info(kind, mid)
 
     def go(doc):
         doc.update(summary)
-        pick = {"id": server_id, "down": down, "at": when(age), "sid": sid, "n": n}
+        pick = {"id": server_id, "well": well, "at": when(age), "sid": sid, "n": n}
         if watch_state._newer(doc.get("server"), pick):
             doc["server"] = pick
         return {"ok": True}
@@ -1320,7 +1320,8 @@ def state_of(kind, mid, m=None):
     s, _, e = (last or "").partition(":")
     t, d = watch_state.place(doc, last) if last else (0, 0)
     pick = doc.get("server")
-    return {"server": pick and {"id": pick["id"], "down": pick["down"]}, "listed": my_list.get(mid) is not None, "seen": list(doc["seen"]), **places(kind, doc, m),
+    return {"server": pick and {"id": pick["id"], "well": pick["well"]},
+            "listed": my_list.get(mid) is not None, "seen": list(doc["seen"]), **places(kind, doc, m),
             "s": int(s) if e else (0 if last else None), "e": int(e) if e else (0 if last else None), "t": t, "d": d}
 
 
@@ -1775,7 +1776,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(sid, str) or not re.fullmatch(r"[\w-]{0,40}", sid):
                     raise Problem(400, "Bad request")
             if path == "/api/server":
-                return self.json(200, set_server(kind, mid, data.get("server"), data.get("down") is True,
+                return self.json(200, set_server(kind, mid, data.get("server"), data.get("well") is True,
                                                  num(data.get("age", 0), -1e12, 1e12), sid, n))
             if path == "/api/progress":
                 t, d = num(data.get("t", 0), 0, 86400), num(data.get("d", 0), 0, 86400)
